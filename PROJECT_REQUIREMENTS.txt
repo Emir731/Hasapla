@@ -2,17 +2,21 @@ HASAPLA — PROJECT REQUIREMENTS
 ================================
 
 Core architecture
-- The market PC is the authoritative host.
-- Operational data is stored locally on the market PC in SQLite.
-- The owner's phone connects to the PC over the store's private local network and uses the same data.
-- Checkout should continue to work without internet access.
+- One main market PC is the authoritative Hasapla server when the store has multiple checkout PCs.
+- The main PC runs one Hasapla server process and stores the one authoritative SQLite database locally.
+- Other checkout PCs connect to the main PC through a browser over the same private LAN; they must not run separate server instances or keep separate databases.
+- The owner's phone connects to the same main PC over the private LAN and uses the same data.
+- Ethernet, Wi-Fi, or a mixed network topology may be used, provided all clients can reach the main PC on the private LAN.
+- For a one-checkout setup, Hasapla can run directly on that checkout PC without a separate server.
+- Checkout should continue to work without internet access once the app is installed.
+- Never place the SQLite database file itself on a shared network drive; clients communicate with the one running server.
 
 Products and codes
 1. Scan a product QR code or barcode to find the matching product.
 2. Admin can enter product codes manually.
 3. Each product code must be unique.
 4. Repeated scans increase the quantity in the current basket.
-5. New product creation is allowed only from the Admin interface running locally on the market PC.
+5. New product creation is allowed only from the Admin interface running locally on the main market PC.
 6. Admin can edit existing product details and prices from supported devices.
 
 Stock
@@ -29,14 +33,15 @@ Roles and devices
 15. ADMIN requires a username and password.
 16. Admin manages products, stock, prices, reports, sales history and users.
 17. The owner's phone companion is admin-authenticated and can manage permitted existing records and stock, but cannot scan codes or create new products.
-18. New user accounts are created from the Admin interface on the market PC.
+18. New user accounts are created from the Admin interface on the main market PC.
+19. Multiple checkout browser clients use the same main-PC server and shared live database; concurrent sale behavior must be tested before live deployment.
 
 Branding
-19. Application name: Hasapla.
-20. Store logo belongs at static/logo.png before release.
+20. Application name: Hasapla.
+21. Store logo belongs at static/logo.png before release.
 
 Release requirements
 - Create regular backups and store copies away from the PC.
-- Test the actual scanner, receipt printer, Windows PC and owner's phone before deployment.
+- Test simultaneous sales, database recovery, the actual scanner, receipt printer, Windows PC and owner's phone before deployment.
 - Restrict LAN access to a trusted private network. Never expose the development HTTP service publicly.
 - Payment terminal integration, fiscal/tax receipt compliance, cash drawer, refunds/voids, scheduled off-device backups, HTTPS and signed installer updates require release-specific configuration and validation.
