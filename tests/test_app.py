@@ -1,0 +1,120 @@
+import os
+import tempfile
+from datetime import date, timedelta
+
+os.environ["HASAPLA_DATA_DIR"] = tempfile.mkdtemp(prefix="hasapla-tests-")
+import app as hasapla
+
+
+def fresh_client(tmp_path):
+    hasapla.DB_PATH = tmp_path / "test.sqlite3"
+    with hasapla.connect() as con:
+        con.executescript(hasapla.SCHEMA)
+    return hasapla.app.test_client()
+
+
+def setup_admin(client):
+    response = client.post("/api/setup", json={
+        "username": "storeadmin",
+        "password": "a-long-test-password-123"
+    })
+    assert response.status_code == 200
+    return response.get_json()["csrf"]
+
+
+def add_product(client, csrf, code, quantity=3, expiry_date=""):
+    return client.post("/api/products", json={
+        "code": code,
+        "name": "Test product",
+        "category": "Food",
+        "price_cents": 250,
+        "quantity": quantity,
+        "expiry_date": expiry_date
+    }, headers={"X-CSRF-Token": csrf})
+
+
+def test_admin_can_create_product_only_on_local_pc(tmp_path):
+    client = fresh_client(tmp_path)
+    csrf = setup_admin(client)
+    response = add_product(client, csrf, "TEST-001")
+    assert response.status_code == 201
+    assert response.get_json()["product"]["quantity"] == 3
+
+    duplicate = add_product(client, csrf, "TEST-001")
+    assert duplicate.status_code == 409
+
+
+def test_phone_admin_cannot_create_new_product(tmp_path):
+    local = fresh_client(tmp_path)
+    setup_admin(local)
+
+    phone = hasapla.app.test_client()
+    login = phone.post(
+        "/api/login",
+        json={"username": "storeadmin", "password": "a-long-test-password-123"},
+        environ_base={"REMOTE_ADDR": "192.168.1.25"}
+    )
+    assert login.status_code == 200
+    csrf = login.get_json()["csrf"]
+    response = phone.post(
+        "/api/products",
+        json={"code": "PHONE-001", "name": "Phone product", "price_cents": 100, "quantity": 1},
+        headers={"X-CSRF-Token": csrf},
+        environ_base={"REMOTE_ADDR": "192.168.1.25"}
+    )
+    assert response.status_code == 403
+
+
+def test_kassa_cannot_access_admin_product_creation(tmp_path):
+    client = fresh_client(tmp_path)
+    csrf = setup_admin(client)
+    client.post("/api/logout", json={}, headers={"X-CSRF-Token": csrf})
+    opened = client.post("/api/kassa/open", json={})
+    cashier_csrf = opened.get_json()["csrf"]
+    response = client.post(
+        "/api/products",
+        json={"code": "CASHIER-001", "name": "Forbidden", "price_cents": 100, "quantity": 1},
+        headers={"X-CSRF-Token": cashier_csrf}
+    )
+    assert response.status_code == 403
+
+
+def test_expired_batch_cannot_be_sold(tmp_path):
+    client = fresh_client(tmp_path)
+    csrf = setup_admin(client)
+    expired = (date.today() - timedelta(days=1)).isoformat()
+    created = add_product(client, csrf, "OLD-001", quantity=2, expiry_date=expired)
+    assert created.status_code == 201
+    product = created.get_json()["product"]
+    assert product["sellable_quantity"] == 0
+
+    opened = client.post("/api/kassa/open", json={})
+    sale = client.post(
+        "/api/sales",
+        json={"items": [{"product_id": product["id"], "quantity": 1}],
+              "payment_method": "cash", "amount_tendered_cents": 1000},
+        headers={"X-CSRF-Token": opened.get_json()["csrf"]}
+    )
+    assert sale.status_code == 409
+
+
+def test_sale_decrements_stock_and_returns_change(tmp_path):
+    client = fresh_client(tmp_path)
+    csrf = setup_admin(client)
+    created = add_product(client, csrf, "SALE-001", quantity=3)
+    product = created.get_json()["product"]
+    opened = client.post("/api/kassa/open", json={})
+    sale = client.post(
+        "/api/sales",
+        json={"items": [{"product_id": product["id"], "quantity": 2}],
+              "payment_method": "cash", "amount_tendered_cents": 1000},
+        headers={"X-CSRF-Token": opened.get_json()["csrf"]}
+    )
+    assert sale.status_code == 201
+    result = sale.get_json()
+    assert result["total_cents"] == 500
+    assert result["change_cents"] == 500
+    assert len(result["items"]) == 1
+
+    stock = client.get("/api/products").get_json()["products"][0]
+    assert stock["quantity"] == 1
