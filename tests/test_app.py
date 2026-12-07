@@ -143,3 +143,40 @@ def test_expired_only_stock_is_reported_unavailable(tmp_path):
     assert created.status_code == 201
     alerts = client.get("/api/stock/alerts").get_json()
     assert any(p["code"] == "EXPIRED-ONLY" for p in alerts["out_of_stock"])
+
+
+def test_two_simultaneous_tills_cannot_sell_the_same_last_unit(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    admin = fresh_client(tmp_path)
+    admin_csrf = setup_admin(admin)
+    created = add_product(admin, admin_csrf, "LAST-UNIT", quantity=1)
+    product_id = created.get_json()["product"]["id"]
+
+    clients = [hasapla.app.test_client(), hasapla.app.test_client()]
+    csrf_tokens = [
+        client.post("/api/kassa/open", json={}).get_json()["csrf"]
+        for client in clients
+    ]
+
+    def sell(index):
+        return clients[index].post(
+            "/api/sales",
+            json={
+                "items": [{"product_id": product_id, "quantity": 1}],
+                "payment_method": "cash",
+                "amount_tendered_cents": 250,
+            },
+            headers={"X-CSRF-Token": csrf_tokens[index]},
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(sell, [0, 1]))
+
+    assert sorted(statuses) == [201, 409]
+    with hasapla.connect() as con:
+        assert con.execute("SELECT COUNT(*) n FROM sales").fetchone()["n"] == 1
+        assert con.execute(
+            "SELECT SUM(quantity) q FROM stock_batches WHERE product_id=?",
+            (product_id,),
+        ).fetchone()["q"] == 0

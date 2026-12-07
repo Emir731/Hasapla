@@ -2,7 +2,7 @@ name: Hasapla checks
 
 on:
   push:
-    branches: ["production/desktop-local-pos"]
+    branches: ["main", "production/desktop-local-pos"]
   pull_request:
     branches: ["main"]
 

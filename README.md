@@ -40,17 +40,18 @@ The network can be wired, Wi-Fi, or mixed. For example, the main PC can connect 
 
 1. Install Python 3.11 or newer from python.org and enable the Python PATH option.
 2. Extract/clone this repository on the main PC (or the only checkout PC in a one-till setup).
-3. Double-click `start_hasapla.bat`.
-4. On first run, create the administrator account in the browser opened on the main PC.
-5. Put the approved store logo at `static/logo.png` before branding/release.
-6. For multiple tills, connect the other devices to the same private LAN and use the main PC's local IP address as described above.
+3. Double-click `start_hasapla.bat`. On the first run, it creates a private Python environment and installs the required packages; this first setup needs internet access.
+4. The browser opens. Create your own administrator username and a unique password of at least 12 characters. This is a one-time setup; the password hash is stored in the local database, not in the source code.
+5. Add products from ADMIN on the market PC. Enter each product name, unique barcode, price and opening stock. A USB barcode scanner that types into the focused barcode field is supported.
+6. To start Hasapla automatically at every Windows sign-in, double-click `install_autostart.bat` once. Keep the Hasapla folder in the same location. Windows will launch the server and open the local browser when that account signs in.
+7. For a single till, choose KASSA on the market PC. For multiple tills, connect the other devices to the same private LAN and use the main PC's local IP address as described above.
 
 The database and configuration are stored outside the repository:
 
 - Windows: `%LOCALAPPDATA%\\Hasapla\\data\\hasapla.sqlite3`
 - Other systems: `~/.local/share/Hasapla/data/hasapla.sqlite3`
 
-Do not delete the data directory. The repository does not contain live store data.
+Do not delete the data directory. The repository does not contain live store data. Reinstalling or updating the application does not require deleting this data folder; keep it to preserve products, users and sales.
 
 ## Phone access on the same private LAN
 
@@ -66,7 +67,7 @@ Run `build_windows.bat`. The executable is written to `dist\\Hasapla.exe`. The s
 
 ## Important release limitations
 
-This repository is a functional development foundation, not a certified or fully deployment-tested retail system. The central-host architecture is intended for multiple browser clients, but simultaneous sales from multiple physical tills still need stress and recovery testing on the actual network and hardware before live use. Also test database recovery, scanner formats, receipt-printer output, Windows firewall behavior and phone access.
+This repository is a functional development foundation, not a certified or fully deployment-tested retail system. The sale endpoint takes an SQLite write lock before validating stock, and automated tests verify that two simultaneous tills cannot sell the same final unit. This is a basic concurrency safeguard, not a substitute for extended stress and recovery testing on the actual network and hardware before live use. Also test database recovery, scanner formats, receipt-printer output, Windows firewall behavior and phone access.
 
 The current LAN service uses HTTP. Do not expose port 8765 to the public internet or use it on public/shared Wi-Fi; credentials and sessions are not protected by TLS. Keep the service limited to a trusted private LAN. A production deployment needs trusted HTTPS or a private VPN/tunnel with appropriate device controls.
 

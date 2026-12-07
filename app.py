@@ -518,6 +518,8 @@ def create_sale():
     except (TypeError, ValueError):
         return jsonify(error="Invalid payment amount."), 400
     with db_lock, connect() as con:
+        # Lock before reading stock so concurrent tills cannot sell the same final units.
+        con.execute("BEGIN IMMEDIATE")
         prepared = []
         subtotal = 0
         for item in items:
