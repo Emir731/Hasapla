@@ -1,12 +1,13 @@
 # Hasapla
 
-Hasapla is a local-first supermarket POS and inventory application. The market PC hosts the application and its SQLite database. A phone browser on the same private Wi-Fi can sign in as an administrator and work with the same records.
+Hasapla is a local-first supermarket POS and inventory application. One market PC can host the application and the authoritative SQLite database. Cashier PCs and the owner's phone connect to that one host over the store's private LAN.
 
 ## Current development build
 
 - Python + Flask + Waitress backend
-- SQLite database stored on the market PC
+- SQLite database stored on the main market PC
 - KASSA checkout mode and password-protected ADMIN mode
+- Multiple browser-based cashier terminals can connect to one running host
 - Admin-only product creation from the local PC browser
 - Barcode/QR code lookup; USB scanners that type into the focused field are supported
 - Product price, stock batches, expiration dates, stock movement history
@@ -15,38 +16,58 @@ Hasapla is a local-first supermarket POS and inventory application. The market P
 - Admin user accounts, audit history and manual database backup
 - Responsive admin pages for the owner's phone
 
+## Choose the installation layout
+
+### One checkout PC
+
+Install and run Hasapla on that checkout PC. The app and database stay on that same computer. No separate server PC or router connection is required for local checkout.
+
+### Multiple checkout PCs
+
+Use a **single main PC as the server**:
+
+1. Install and run Hasapla only on the main PC.
+2. Keep its Hasapla server process running during store hours. This PC owns the one database.
+3. Connect the main PC and all checkout PCs to the same router or network switch. Ethernet is recommended for fixed checkout stations; Wi-Fi also works on a reliable private network.
+4. On each checkout PC, open a browser and visit `http://<MAIN-PC-IP>:8765`, then choose KASSA. The other PCs are clients; they do not need their own Hasapla server or separate database.
+5. Give the main PC a reserved/stable local IP address in the router so the cashier PCs can always find it.
+
+The network can be wired, Wi-Fi, or mixed. For example, the main PC can connect to the router by Ethernet while the checkout PCs use that router's Wi-Fi. All devices must be on the same private LAN and able to reach the main PC. Internet access is not required for local checkout once Hasapla is installed.
+
+**Important:** Do not run separate Hasapla server instances against copies of the database on each checkout PC. That would create separate stock and sales records. Do not put the SQLite database file on a shared network drive; all tills must send requests to the one running Hasapla server on the main PC.
+
 ## Run on Windows
 
 1. Install Python 3.11 or newer from python.org and enable the Python PATH option.
-2. Extract/clone this repository on the market PC.
+2. Extract/clone this repository on the main PC (or the only checkout PC in a one-till setup).
 3. Double-click `start_hasapla.bat`.
-4. On first run, create the administrator account in the browser opened on the PC.
+4. On first run, create the administrator account in the browser opened on the main PC.
 5. Put the approved store logo at `static/logo.png` before branding/release.
-6. Keep the market PC on the store's private Wi-Fi if the phone needs to connect.
+6. For multiple tills, connect the other devices to the same private LAN and use the main PC's local IP address as described above.
 
 The database and configuration are stored outside the repository:
 
-- Windows: `%LOCALAPPDATA%\Hasapla\data\hasapla.sqlite3`
+- Windows: `%LOCALAPPDATA%\\Hasapla\\data\\hasapla.sqlite3`
 - Other systems: `~/.local/share/Hasapla/data/hasapla.sqlite3`
 
 Do not delete the data directory. The repository does not contain live store data.
 
-## Phone access on the same private Wi-Fi
+## Phone access on the same private LAN
 
-Find the market PC's private IPv4 address (for example, with `ipconfig` on Windows), then open:
+Find the main PC's private IPv4 address (for example, with `ipconfig` on Windows), then open:
 
-`http://<MARKET-PC-IP>:8765`
+`http://<MAIN-PC-IP>:8765`
 
-Choose ADMIN and sign in. The phone uses the PC-hosted database; it is not a separate offline database. Product creation and new user creation are restricted to the Admin interface opened locally on the market PC. Phone access is intended only for a trusted private network.
+Choose ADMIN and sign in. The phone uses the main PC's database; it is not a separate offline database. Product creation and new user creation are restricted to the Admin interface opened locally on the main PC. Phone access is intended only for a trusted private network.
 
 ## Build a Windows executable
 
-Run `build_windows.bat`. The executable is written to `dist\Hasapla.exe`. The source-folder run method is recommended until the app has been tested on the actual store PC.
+Run `build_windows.bat`. The executable is written to `dist\\Hasapla.exe`. The source-folder run method is recommended until the app has been tested on the actual store PC.
 
 ## Important release limitations
 
-This repository is a functional development foundation, not a certified or fully deployment-tested retail system. Before using it for live sales, test database recovery, simultaneous use, scanner formats, receipt-printer output, Windows firewall behavior and the owner's phone on the actual network.
+This repository is a functional development foundation, not a certified or fully deployment-tested retail system. The central-host architecture is intended for multiple browser clients, but simultaneous sales from multiple physical tills still need stress and recovery testing on the actual network and hardware before live use. Also test database recovery, scanner formats, receipt-printer output, Windows firewall behavior and phone access.
 
-The current LAN companion uses HTTP. Do not expose port 8765 to the public internet or use it on public/shared Wi-Fi; credentials and sessions are not protected by TLS. A production deployment needs trusted HTTPS or a private VPN/tunnel with appropriate device controls.
+The current LAN service uses HTTP. Do not expose port 8765 to the public internet or use it on public/shared Wi-Fi; credentials and sessions are not protected by TLS. Keep the service limited to a trusted private LAN. A production deployment needs trusted HTTPS or a private VPN/tunnel with appropriate device controls.
 
-The current build records cash/card payment type but does not connect to a bank terminal. It does not yet implement fiscal receipt/tax compliance, a cash drawer, refunds/voids, scheduled off-device backups, backup restore UI, multi-register synchronization or signed installer updates. Those require store/country-specific decisions and testing.
+The current build records cash/card payment type but does not connect to a bank terminal. It does not yet implement fiscal receipt/tax compliance, a cash drawer, refunds/voids, scheduled off-device backups, backup restore UI, synchronization between separate server installations or signed installer updates. Those require store/country-specific decisions and testing.
