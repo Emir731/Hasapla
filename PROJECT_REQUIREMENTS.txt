@@ -1,0 +1,8 @@
+1. qr tarayip sistemden bulucak
+2. sisteme qr kod numaralarini yazip ekleyebilecek
+3. sisteme kac tane kaldi onuda yazilacak ve gostericek
+4. eger sistemde 0 kaldi diye gosterirse bir uyari vericek ve bir stok bitti secenegi olucak ona basinca gorunecek
+5. ve telefon programida olucak sadece magaza sahibinde olan ve orda urun ekleyebilecek yani qr taramasi disinda her seyi yapabilecek
+6. yeni urun ekleme sadece admin pc de olucak digerlerinde urun ekleme disinda her sey olucak yani bildigin  bir admin rolu yapmamiz lazim
+7. uygulama ismi Hasapla logo ise pc imde duruyo
+8. urun son kullanim tarihi gosup bolya son kullanim tarihi 1 hafta kalan urunleri uyari vericek ve ayri bir bolumde gorebilicez
