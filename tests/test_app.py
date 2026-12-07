@@ -122,3 +122,24 @@ def test_sale_decrements_stock_and_returns_change(tmp_path):
 
     stock = client.get("/api/products").get_json()["products"][0]
     assert stock["quantity"] == 1
+
+def test_admin_cannot_disable_own_account(tmp_path):
+    client = fresh_client(tmp_path)
+    csrf = setup_admin(client)
+    user = client.get("/api/admin/users").get_json()["users"][0]
+    response = client.patch(
+        "/api/admin/users/" + str(user["id"]),
+        json={"active": False},
+        headers={"X-CSRF-Token": csrf}
+    )
+    assert response.status_code == 409
+
+
+def test_expired_only_stock_is_reported_unavailable(tmp_path):
+    client = fresh_client(tmp_path)
+    csrf = setup_admin(client)
+    expired = (date.today() - timedelta(days=2)).isoformat()
+    created = add_product(client, csrf, "EXPIRED-ONLY", quantity=4, expiry_date=expired)
+    assert created.status_code == 201
+    alerts = client.get("/api/stock/alerts").get_json()
+    assert any(p["code"] == "EXPIRED-ONLY" for p in alerts["out_of_stock"])
