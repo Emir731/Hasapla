@@ -1,6 +1,10 @@
 import os
+import sys
 import tempfile
+from pathlib import Path
 from datetime import date, timedelta
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ["HASAPLA_DATA_DIR"] = tempfile.mkdtemp(prefix="hasapla-tests-")
 import app as hasapla
