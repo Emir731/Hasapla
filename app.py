@@ -261,15 +261,17 @@ def setup():
         exists = con.execute("SELECT 1 FROM users WHERE role='admin' LIMIT 1").fetchone()
         if exists:
             return jsonify(error="Admin account is already configured."), 409
-        con.execute(
+        cur = con.execute(
             "INSERT INTO users(username,password_hash,role,created_at) VALUES(?,?,?,?)",
             (username, generate_password_hash(password), "admin", now())
         )
+        admin_id = cur.lastrowid
         audit(con, username, "initial_setup", {"username": username})
     session.clear()
     session.permanent = True
     session["username"] = username
     session["role"] = "admin"
+    session["user_id"] = admin_id
     session["csrf_token"] = secrets.token_urlsafe(32)
     response = jsonify(ok=True, csrf=session["csrf_token"])
     response.set_cookie(
@@ -483,8 +485,11 @@ def stock_alerts():
     with connect() as con:
         out = con.execute(
             """SELECT p.id,p.code,p.name FROM products p
-            WHERE p.active=1 AND (SELECT COALESCE(SUM(b.quantity),0) FROM stock_batches b WHERE b.product_id=p.id)=0
-            ORDER BY p.name"""
+            WHERE p.active=1 AND
+            (SELECT COALESCE(SUM(b.quantity),0) FROM stock_batches b
+             WHERE b.product_id=p.id AND (b.expiry_date IS NULL OR b.expiry_date>=?))=0
+            ORDER BY p.name""",
+            (date.today().isoformat(),)
         ).fetchall()
         exp = con.execute(
             """SELECT b.id batch_id,p.id product_id,p.name,p.code,b.quantity,b.expiry_date
@@ -666,7 +671,9 @@ def summary():
         ).fetchone()
         out_count = con.execute(
             """SELECT COUNT(*) n FROM products p WHERE p.active=1 AND
-            (SELECT COALESCE(SUM(quantity),0) FROM stock_batches b WHERE b.product_id=p.id)=0"""
+            (SELECT COALESCE(SUM(quantity),0) FROM stock_batches b
+             WHERE b.product_id=p.id AND (b.expiry_date IS NULL OR b.expiry_date>=?))=0""",
+            (today_key,)
         ).fetchone()["n"]
         return jsonify(products=products_count, stock_units=stock_count,
                        sales_today=sales["n"], revenue_today_cents=sales["total"],
