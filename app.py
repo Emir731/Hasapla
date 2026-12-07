@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 from functools import wraps
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template, request, session
+from flask import Flask, jsonify, render_template, request, session, send_file
 from werkzeug.security import check_password_hash, generate_password_hash
 from waitress import serve
 
@@ -203,6 +203,10 @@ def product_row(con, row):
         "SELECT COALESCE(SUM(quantity),0) AS q FROM stock_batches WHERE product_id=?",
         (row["id"],)
     ).fetchone()["q"]
+    sellable = con.execute(
+        "SELECT COALESCE(SUM(quantity),0) AS q FROM stock_batches WHERE product_id=? AND (expiry_date IS NULL OR expiry_date>=?)",
+        (row["id"], date.today().isoformat())
+    ).fetchone()["q"]
     expiry = con.execute(
         "SELECT MIN(expiry_date) AS d FROM stock_batches WHERE product_id=? AND quantity>0 AND expiry_date IS NOT NULL",
         (row["id"],)
@@ -210,7 +214,8 @@ def product_row(con, row):
     return {
         "id": row["id"], "code": row["code"], "name": row["name"],
         "category": row["category"], "price_cents": row["price_cents"],
-        "quantity": qty, "next_expiry": expiry, "active": bool(row["active"])
+        "quantity": qty, "sellable_quantity": sellable,
+        "next_expiry": expiry, "active": bool(row["active"])
     }
 
 def actor_name():
@@ -511,7 +516,10 @@ def create_sale():
             p = con.execute("SELECT * FROM products WHERE id=? AND active=1", (pid,)).fetchone()
             if not p:
                 return jsonify(error="A product in the cart is no longer available."), 409
-            available = con.execute("SELECT COALESCE(SUM(quantity),0) q FROM stock_batches WHERE product_id=?", (pid,)).fetchone()["q"]
+            available = con.execute(
+                "SELECT COALESCE(SUM(quantity),0) q FROM stock_batches WHERE product_id=? AND (expiry_date IS NULL OR expiry_date>=?)",
+                (pid, date.today().isoformat())
+            ).fetchone()["q"]
             if available < qty:
                 return jsonify(error=f"Not enough stock for {p['name']}. Available: {available}."), 409
             line = p["price_cents"] * qty
@@ -538,9 +546,10 @@ def create_sale():
             )
             remaining = qty
             batches = con.execute(
-                """SELECT id,quantity,expiry_date FROM stock_batches WHERE product_id=? AND quantity>0
+                """SELECT id,quantity,expiry_date FROM stock_batches
+                WHERE product_id=? AND quantity>0 AND (expiry_date IS NULL OR expiry_date>=?)
                 ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date, id""",
-                (p["id"],)
+                (p["id"], date.today().isoformat())
             ).fetchall()
             for batch in batches:
                 take = min(remaining, batch["quantity"])
@@ -557,7 +566,9 @@ def create_sale():
     return jsonify(
         receipt_no=receipt, subtotal_cents=subtotal, total_cents=total,
         amount_tendered_cents=tendered, change_cents=change,
-        created_at=now()
+        created_at=now(),
+        items=[{"name": p["name"], "quantity": qty, "total_cents": line}
+               for p, qty, line in prepared]
     ), 201
 
 @app.get("/api/sales")
@@ -651,6 +662,22 @@ def summary():
         return jsonify(products=products_count, stock_units=stock_count,
                        sales_today=sales["n"], revenue_today_cents=sales["total"],
                        out_of_stock=out_count)
+
+@app.get("/api/admin/backup")
+@require_roles("admin")
+def database_backup():
+    backup_name = "hasapla-backup-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".sqlite3"
+    backup_path = BASE_DIR / backup_name
+    with db_lock:
+        source = sqlite3.connect(DB_PATH)
+        target = sqlite3.connect(backup_path)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+            source.close()
+    return send_file(backup_path, as_attachment=True, download_name=backup_name,
+                     mimetype="application/vnd.sqlite3")
 
 @app.get("/api/admin/audit")
 @require_roles("admin")
