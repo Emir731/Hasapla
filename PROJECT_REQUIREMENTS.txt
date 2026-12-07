@@ -1,8 +1,42 @@
-1. qr tarayip sistemden bulucak
-2. sisteme qr kod numaralarini yazip ekleyebilecek
-3. sisteme kac tane kaldi onuda yazilacak ve gostericek
-4. eger sistemde 0 kaldi diye gosterirse bir uyari vericek ve bir stok bitti secenegi olucak ona basinca gorunecek
-5. ve telefon programida olucak sadece magaza sahibinde olan ve orda urun ekleyebilecek yani qr taramasi disinda her seyi yapabilecek
-6. yeni urun ekleme sadece admin pc de olucak digerlerinde urun ekleme disinda her sey olucak yani bildigin  bir admin rolu yapmamiz lazim
-7. uygulama ismi Hasapla logo ise pc imde duruyo
-8. urun son kullanim tarihi gosup bolya son kullanim tarihi 1 hafta kalan urunleri uyari vericek ve ayri bir bolumde gorebilicez
+HASAPLA — PROJECT REQUIREMENTS
+================================
+
+Core architecture
+- The market PC is the authoritative host.
+- Operational data is stored locally on the market PC in SQLite.
+- The owner's phone connects to the PC over the store's private local network and uses the same data.
+- Checkout should continue to work without internet access.
+
+Products and codes
+1. Scan a product QR code or barcode to find the matching product.
+2. Admin can enter product codes manually.
+3. Each product code must be unique.
+4. Repeated scans increase the quantity in the current basket.
+5. New product creation is allowed only from the Admin interface running locally on the market PC.
+6. Admin can edit existing product details and prices from supported devices.
+
+Stock
+7. Record and display stock quantities.
+8. Zero stock must be visibly flagged in an Out of Stock view.
+9. Record stock increases/decreases in movement history.
+10. Track incoming stock in batches when expiration dates are supplied.
+11. Expired batches must not be sold.
+12. Batches expiring within seven days must trigger a warning and appear in a separate view.
+
+Roles and devices
+13. Startup offers KASSA and ADMIN.
+14. KASSA opens checkout directly without exposing administration tools.
+15. ADMIN requires a username and password.
+16. Admin manages products, stock, prices, reports, sales history and users.
+17. The owner's phone companion is admin-authenticated and can manage permitted existing records and stock, but cannot scan codes or create new products.
+18. New user accounts are created from the Admin interface on the market PC.
+
+Branding
+19. Application name: Hasapla.
+20. Store logo belongs at static/logo.png before release.
+
+Release requirements
+- Create regular backups and store copies away from the PC.
+- Test the actual scanner, receipt printer, Windows PC and owner's phone before deployment.
+- Restrict LAN access to a trusted private network. Never expose the development HTTP service publicly.
+- Payment terminal integration, fiscal/tax receipt compliance, cash drawer, refunds/voids, scheduled off-device backups, HTTPS and signed installer updates require release-specific configuration and validation.
