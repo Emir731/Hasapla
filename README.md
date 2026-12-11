@@ -42,7 +42,7 @@ The network can be wired, Wi-Fi, or mixed. For example, the main PC can connect 
 
 1. Install Python 3.11 or newer from python.org and enable the Python PATH option.
 2. Extract/clone this repository on the main PC (or the only checkout PC in a one-till setup).
-3. Double-click `start_hasapla.bat`. On the first run, it creates a private Python environment and installs the required packages; this first setup needs internet access.
+3. Before disconnecting the market PC from the internet, run `prepare_offline_packages.bat` on a Windows PC with internet access and the same Python version/architecture. Copy the generated `wheelhouse` folder with the full Hasapla folder. Then run `start_hasapla.bat`; it installs only from the local wheelhouse and never attempts an online package download.
 4. The browser opens. Create your own administrator username and a unique password of at least 12 characters. This is a one-time setup; the password hash is stored in the local database, not in the source code.
 5. Add products from ADMIN on the market PC. Enter each product name, unique barcode, price and opening stock. Set Unit to `Kilogram (weighed)` for loose produce; enter price per kg and opening stock in kg. In KASSA, choose `Weighed item label`, select the produce, enter the weight measured on the separate scale, then print the generated barcode label. Scan that label at checkout; it can be used only once. A USB barcode scanner that types into the focused barcode field is supported.
 6. If the PC was off and you recorded sales on paper, open Admin → Sales history → Enter manual sale. Enter the original sale date, payment type, each product and quantity, then save. Hasapla adds the transaction to sales history, marks it as Manual, and deducts the sold quantities from stock. Enter each separate receipt as a separate manual sale; check stock first so the same sales are not entered twice.
@@ -87,18 +87,24 @@ The current build records cash/card payment type but does not connect to a bank 
 - Fiscal certification, tax authority integration, payment terminal integration and cash drawer control are not included or certified; confirm local requirements before commercial use.
 
 
-## Offline operation and kiosk display
+## Offline-first operation and kiosk display
 
-Hasapla's application runtime uses the local Flask server, SQLite database, local CSS/JavaScript and bundled barcode library. Checkout does not need internet after Python and required packages have been installed.
+The checkout is designed to run entirely on the market's local PC and private LAN. During normal use the application does not call cloud APIs, CDNs, remote JavaScript hosts or hosted databases. Browser assets and the barcode generator are stored locally; Flask and SQLite run on the market PC. Public internet is not required for login, product lookup, barcode scanning, weighed labels, checkout, stock changes, sales history, returns or local database backups.
 
-To prepare a Windows PC for an offline first installation:
+Internet may remain connected if the store has it, but it is not a requirement for checkout. This build does not currently include cloud synchronization, remote payment processing or automatic cloud backup. GitHub source updates and downloading Python installation packages are maintenance tasks, not runtime services.
 
-1. Install Python 3.11 or newer on the target PC while installation media or internet is available.
-2. On that same Windows PC and Python version, run `prepare_offline_packages.bat` while connected to the internet. It downloads required Python wheels into `wheelhouse`.
-3. Copy the complete Hasapla folder, including `wheelhouse`, to the market PC if prepared elsewhere.
-4. Disconnect internet and run `start_hasapla.bat`. It installs only from `wheelhouse` when creating the environment and launches Microsoft Edge in full-screen kiosk mode.
-5. Keep the market PC plugged in. Configure Windows power settings so the display and PC do not sleep; the Hasapla idle screen is an in-app display, not a Windows power-management replacement.
+### Prepare the market PC before taking it offline
 
-The in-app idle display appears after 10 minutes without pointer, keyboard, touch, scroll, click, input or change activity. The first interaction wakes it without activating the control underneath. It shows the Hasapla logo/name and “Developed by Drake” at lower-right.
+1. Install Python 3.11 or newer on the market PC while internet or installation media is available. Python itself is not bundled in the repository.
+2. On a Windows PC with the same Python version and architecture as the market PC, extract the complete Hasapla repository and run `prepare_offline_packages.bat` while internet is available. This downloads the runtime wheels into `wheelhouse`.
+3. Copy the entire Hasapla folder, including `wheelhouse`, to the market PC. Keep the folder in a permanent location.
+4. Disconnect public internet if the supermarket has no connection, then run `start_hasapla.bat`. The launcher installs dependencies only from the local `wheelhouse`; it never tries to download packages online. If the wheelhouse is missing, it stops and explains what is missing.
+5. Create the first Admin account and add products. All records are stored in the local SQLite database under the Hasapla data directory.
+6. For multiple tills, connect all tills to the same router or network switch. The router does not need internet access; it only needs to provide a working private LAN. Keep one market PC as the only Hasapla server/database host.
+7. Keep the server PC powered on and configure Windows not to sleep during business hours. The 10-minute Hasapla idle screen is an in-app display, not a Windows sleep-prevention setting.
 
-To prepare offline Python packages, run `prepare_offline_packages.bat` on a Windows PC with Python 3.11+ and internet access. Keep the resulting `wheelhouse` folder with the application. Python itself is not embedded and must be installed before disconnecting from the internet.
+### Idle brand screen
+
+After 10 minutes without keyboard, touch, pointer, scroll, click, input or change activity, Hasapla shows its local logo and name full-screen. The lower-right credit reads **Developed by Sanjar Osmanov**. The first deliberate interaction wakes the register without activating the control underneath. The launcher opens Microsoft Edge in kiosk/full-screen mode when Edge is installed; otherwise it uses the default browser.
+
+The public internet can be unavailable indefinitely while the local register continues to operate. Features that inherently require external services (for example, remote cloud backup, bank-terminal authorization, online product feeds or tax-authority submission) are not part of this build and cannot be claimed as available offline. Confirm local fiscal and payment requirements before commercial deployment.

@@ -356,3 +356,14 @@ def test_local_app_shell_and_ten_minute_brand_display():
     assert "10*60*1000" in js
     assert "initIdleDisplay();" in js
     assert ".idle-display.active" in css
+
+
+def test_idle_brand_is_confirmed_developer_name_and_runtime_is_local():
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (root / "static" / "app.js").read_text(encoding="utf-8")
+    assert "Developed by <strong>Sanjar Osmanov</strong>" in html
+    assert "Developed by <strong>Drake</strong>" not in html
+    assert "https://" not in html and "http://" not in html
+    assert "https://" not in js and "http://" not in js
+    assert "fetch(" in js  # same-origin local API requests only
