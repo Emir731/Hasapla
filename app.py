@@ -929,8 +929,8 @@ def open_browser():
     url = f"http://127.0.0.1:{PORT}"
     if os.name == "nt" and os.environ.get("HASAPLA_KIOSK") == "1":
         roots = [
-            Path(os.environ.get("PROGRAMFILES(X86)", r"C:\\Program Files (x86)")),
-            Path(os.environ.get("PROGRAMFILES", r"C:\\Program Files")),
+            Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")),
+            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")),
         ]
         for root in roots:
             edge = root / "Microsoft" / "Edge" / "Application" / "msedge.exe"
