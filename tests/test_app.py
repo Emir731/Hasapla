@@ -396,7 +396,6 @@ def test_backup_retention_keeps_two_verified_backups(tmp_path, monkeypatch):
     old_time = (date.today() - timedelta(days=45)).strftime("%Y%m%d-%H%M%S")
     old_path = backup_dir / ("hasapla-weekly-" + old_time)
     old.rename(old_path)
-    old_timestamp = (date.today() - timedelta(days=45)).strftime("%s")
     import time
     old_epoch = time.time() - 45 * 24 * 60 * 60
     os.utime(old_path, (old_epoch, old_epoch))
@@ -404,3 +403,24 @@ def test_backup_retention_keeps_two_verified_backups(tmp_path, monkeypatch):
     remaining = [p for p in backup_dir.glob("hasapla-weekly-*") if p.is_dir()]
     assert len(remaining) >= 2
     assert all(hasapla.verify_backup_folder(p) for p in remaining)
+
+
+def test_backup_cleanup_pauses_when_business_rows_regress(tmp_path, monkeypatch):
+    client = fresh_client(tmp_path)
+    setup_admin(client)
+    backup_dir = tmp_path / "loss-detection-backups"
+    monkeypatch.setattr(hasapla, "BACKUP_DIR", backup_dir)
+    backup_dir.mkdir()
+    first = hasapla.create_verified_backup()
+    old_epoch = __import__("time").time() - 45 * 24 * 60 * 60
+    import os
+    os.utime(first, (old_epoch, old_epoch))
+    with hasapla.connect() as con:
+        con.execute("DELETE FROM audit_log")
+    second = hasapla.create_verified_backup()
+    import json
+    manifest = json.loads((second / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["retention_safe"] is False
+    assert "audit_log" in manifest["row_count_regressions"]
+    hasapla.prune_verified_backups()
+    assert first.exists()

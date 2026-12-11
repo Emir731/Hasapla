@@ -248,7 +248,7 @@ def verify_backup_folder(folder):
 
 def create_verified_backup():
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
     final_dir = BACKUP_DIR / f"{BACKUP_PREFIX}{stamp}"
     temp_dir = BACKUP_DIR / (".creating-" + stamp)
     temp_dir.mkdir(parents=False, exist_ok=False)
@@ -279,11 +279,43 @@ def create_verified_backup():
                 target.close()
                 source.close()
             shutil.copy2(CONFIG_PATH, temp_dir / "config.json")
+        previous_manifest = None
+        previous_folders = sorted(
+            (p for p in BACKUP_DIR.glob(BACKUP_PREFIX + "*") if p.is_dir()),
+            key=lambda p: p.name,
+            reverse=True
+        )
+        for previous_folder in previous_folders:
+            if verify_backup_folder(previous_folder):
+                previous_manifest = json.loads(
+                    (previous_folder / "manifest.json").read_text(encoding="utf-8")
+                )
+                break
+        monotonic_tables = (
+            "sales", "sale_items", "stock_movements", "audit_log",
+            "sale_returns", "sale_return_items", "users", "products"
+        )
+        regressions = {}
+        if previous_manifest:
+            for table in monotonic_tables:
+                previous_count = previous_manifest.get("table_rows", {}).get(table, 0)
+                current_count = table_rows.get(table, 0)
+                if current_count < previous_count:
+                    regressions[table] = {
+                        "previous": previous_count,
+                        "current": current_count
+                    }
+        retention_safe = (
+            (previous_manifest is None or previous_manifest.get("retention_safe", True))
+            and not regressions
+        )
         manifest = {
             "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "database_sha256": sha256_file(temp_dir / "hasapla.sqlite3"),
             "table_rows": table_rows,
             "integrity_check": "ok",
+            "retention_safe": retention_safe,
+            "row_count_regressions": regressions,
             "includes": ["hasapla.sqlite3", "config.json"]
         }
         (temp_dir / "manifest.json").write_text(
@@ -305,6 +337,18 @@ def prune_verified_backups():
         reverse=True
     )
     verified = [p for p in folders if verify_backup_folder(p)]
+    # A drop in monotonic business-table row counts may indicate data loss.
+    # In that case stop automatic deletion until the store owner investigates.
+    if verified:
+        try:
+            newest_manifest = json.loads(
+                (verified[0] / "manifest.json").read_text(encoding="utf-8")
+            )
+            if not newest_manifest.get("retention_safe", True):
+                print("Hasapla backup cleanup paused: possible data loss detected.", flush=True)
+                return
+        except (OSError, ValueError):
+            return
     # Never prune unverified copies and always retain at least the two newest
     # verified backups. Cleanup runs only after a new verified backup exists.
     if len(verified) < 2:
