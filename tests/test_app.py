@@ -352,7 +352,7 @@ def test_local_app_shell_and_ten_minute_brand_display():
     assert 'src="/static/jsbarcode.min.js"' in html
     assert "https://" not in html and "http://" not in html
     assert 'id="idleDisplay"' in html
-    assert "Developed by" in html and "Drake" in html
+    assert "Developed by" in html and "Sanjar Osmanov" in html
     assert "10*60*1000" in js
     assert "initIdleDisplay();" in js
     assert ".idle-display.active" in css
