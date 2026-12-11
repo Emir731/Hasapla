@@ -180,3 +180,74 @@ def test_two_simultaneous_tills_cannot_sell_the_same_last_unit(tmp_path):
             "SELECT SUM(quantity) q FROM stock_batches WHERE product_id=?",
             (product_id,),
         ).fetchone()["q"] == 0
+
+
+def test_manual_sale_is_recorded_and_reduces_stock(tmp_path):
+    client = fresh_client(tmp_path)
+    csrf = setup_admin(client)
+    created = add_product(client, csrf, "MANUAL-001", quantity=8)
+    product = created.get_json()["product"]
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+
+    response = client.post(
+        "/api/admin/manual-sales",
+        json={
+            "sale_date": yesterday,
+            "payment_method": "cash",
+            "note": "Paper ledger during power outage",
+            "items": [{"product_id": product["id"], "quantity": 3}],
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201
+    result = response.get_json()
+    assert result["source"] == "manual"
+    assert result["total_cents"] == 750
+
+    history = client.get("/api/sales").get_json()["sales"]
+    assert len(history) == 1
+    assert history[0]["source"] == "manual"
+    assert history[0]["note"] == "Paper ledger during power outage"
+    assert history[0]["created_at"].startswith(yesterday)
+
+    product_after = client.get("/api/products").get_json()["products"][0]
+    assert product_after["quantity"] == 5
+    with hasapla.connect() as con:
+        movement = con.execute(
+            "SELECT quantity_change,reason FROM stock_movements ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        assert movement["quantity_change"] == -3
+        assert movement["reason"].startswith("Manual sale ")
+
+
+def test_manual_sale_rejects_insufficient_stock(tmp_path):
+    client = fresh_client(tmp_path)
+    csrf = setup_admin(client)
+    product = add_product(client, csrf, "MANUAL-LOW", quantity=1).get_json()["product"]
+    response = client.post(
+        "/api/admin/manual-sales",
+        json={"items": [{"product_id": product["id"], "quantity": 2}], "payment_method": "cash"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 409
+    assert client.get("/api/sales").get_json()["sales"] == []
+
+
+def test_manual_sale_is_not_allowed_from_phone_admin(tmp_path):
+    local = fresh_client(tmp_path)
+    setup_admin(local)
+    phone = hasapla.app.test_client()
+    login = phone.post(
+        "/api/login",
+        json={"username": "storeadmin", "password": "a-long-test-password-123"},
+        environ_base={"REMOTE_ADDR": "192.168.1.25"},
+    )
+    assert login.status_code == 200
+    csrf = login.get_json()["csrf"]
+    response = phone.post(
+        "/api/admin/manual-sales",
+        json={"items": [{"product_id": 1, "quantity": 1}], "payment_method": "cash"},
+        headers={"X-CSRF-Token": csrf},
+        environ_base={"REMOTE_ADDR": "192.168.1.25"},
+    )
+    assert response.status_code == 403

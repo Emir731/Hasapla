@@ -93,7 +93,9 @@ CREATE TABLE IF NOT EXISTS sales (
  amount_tendered_cents INTEGER NOT NULL DEFAULT 0,
  change_cents INTEGER NOT NULL DEFAULT 0,
  cashier TEXT NOT NULL,
- created_at TEXT NOT NULL
+ created_at TEXT NOT NULL,
+ source TEXT NOT NULL DEFAULT 'pos' CHECK(source IN ('pos','manual')),
+ note TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS sale_items (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,6 +144,12 @@ def connect():
 
 with connect() as con:
     con.executescript(SCHEMA)
+    # Upgrade existing local databases without discarding sales or inventory.
+    sale_columns = {row["name"] for row in con.execute("PRAGMA table_info(sales)").fetchall()}
+    if "source" not in sale_columns:
+        con.execute("ALTER TABLE sales ADD COLUMN source TEXT NOT NULL DEFAULT 'pos'")
+    if "note" not in sale_columns:
+        con.execute("ALTER TABLE sales ADD COLUMN note TEXT NOT NULL DEFAULT ''")
     con.execute("PRAGMA journal_mode = WAL")
 
 def now():
@@ -603,6 +611,106 @@ def sale_detail(sale_id):
             return jsonify(error="Sale not found."), 404
         items = con.execute("SELECT * FROM sale_items WHERE sale_id=?", (sale_id,)).fetchall()
         return jsonify(sale=dict(sale), items=[dict(i) for i in items])
+
+@app.post("/api/admin/manual-sales")
+@require_roles("admin")
+def create_manual_sale():
+    # Manual ledger reconciliation is intentionally restricted to the local Admin PC.
+    if not require_desktop_admin():
+        return jsonify(error="Manual sales can only be entered from Admin on the market PC."), 403
+    data = request.get_json(silent=True) or {}
+    items = data.get("items")
+    method = data.get("payment_method", "cash")
+    sale_date = str(data.get("sale_date", date.today().isoformat())).strip()
+    note = str(data.get("note", "")).strip()[:500]
+    if not isinstance(items, list) or not items or len(items) > 100:
+        return jsonify(error="Add at least one product to the manual sale."), 400
+    if method not in ("cash", "card"):
+        return jsonify(error="Unsupported payment method."), 400
+    if not valid_date(sale_date):
+        return jsonify(error="Enter a valid sale date."), 400
+
+    # Keep the entered calendar date while assigning a neutral local midday time.
+    sale_created_at = datetime.fromisoformat(sale_date).replace(hour=12).astimezone().isoformat(timespec="seconds")
+    with db_lock, connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        prepared = []
+        subtotal = 0
+        seen = set()
+        for item in items:
+            try:
+                pid, qty = int(item["product_id"]), int(item["quantity"])
+            except (KeyError, TypeError, ValueError):
+                return jsonify(error="Invalid product or quantity in the manual sale."), 400
+            if qty < 1 or qty > 10000 or pid in seen:
+                return jsonify(error="Each product must appear once with a valid positive quantity."), 400
+            seen.add(pid)
+            product = con.execute(
+                "SELECT * FROM products WHERE id=? AND active=1", (pid,)
+            ).fetchone()
+            if not product:
+                return jsonify(error="A selected product is no longer available."), 409
+            available = con.execute(
+                """SELECT COALESCE(SUM(quantity),0) q FROM stock_batches
+                WHERE product_id=? AND (expiry_date IS NULL OR expiry_date>=?)""",
+                (pid, date.today().isoformat())
+            ).fetchone()["q"]
+            if available < qty:
+                return jsonify(error=f"Not enough stock for {product['name']}. Available: {available}."), 409
+            line_total = product["price_cents"] * qty
+            subtotal += line_total
+            prepared.append((product, qty, line_total))
+
+        receipt = "M" + datetime.now().strftime("%Y%m%d%H%M%S") + secrets.token_hex(3).upper()
+        cur = con.execute(
+            """INSERT INTO sales(
+                receipt_no,subtotal_cents,total_cents,payment_method,
+                amount_tendered_cents,change_cents,cashier,created_at,source,note
+            ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (receipt, subtotal, subtotal, method, subtotal, 0, actor_name(),
+             sale_created_at, "manual", note)
+        )
+        sale_id = cur.lastrowid
+        for product, qty, line_total in prepared:
+            con.execute(
+                """INSERT INTO sale_items(
+                    sale_id,product_id,code,product_name,unit_price_cents,quantity,line_total_cents
+                ) VALUES(?,?,?,?,?,?,?)""",
+                (sale_id, product["id"], product["code"], product["name"],
+                 product["price_cents"], qty, line_total)
+            )
+            remaining = qty
+            batches = con.execute(
+                """SELECT id,quantity FROM stock_batches
+                WHERE product_id=? AND quantity>0 AND (expiry_date IS NULL OR expiry_date>=?)
+                ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date, id""",
+                (product["id"], date.today().isoformat())
+            ).fetchall()
+            for batch in batches:
+                take = min(remaining, batch["quantity"])
+                con.execute(
+                    "UPDATE stock_batches SET quantity=quantity-? WHERE id=?",
+                    (take, batch["id"])
+                )
+                remaining -= take
+                if remaining == 0:
+                    break
+            con.execute(
+                """INSERT INTO stock_movements(
+                    product_id,product_name,code,quantity_change,reason,expiry_date,actor,created_at
+                ) VALUES(?,?,?,?,?,?,?,?)""",
+                (product["id"], product["name"], product["code"], -qty,
+                 "Manual sale " + receipt, None, actor_name(), sale_created_at)
+            )
+        audit(con, actor_name(), "manual_sale_entered", {
+            "receipt": receipt, "total_cents": subtotal, "sale_date": sale_date,
+            "items": [{"product_id": p["id"], "quantity": q} for p, q, _ in prepared]
+        })
+    return jsonify(
+        receipt_no=receipt, sale_id=sale_id, total_cents=subtotal,
+        created_at=sale_created_at, source="manual"
+    ), 201
+
 
 @app.get("/api/admin/users")
 @require_roles("admin")
