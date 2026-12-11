@@ -38,16 +38,14 @@ The network can be wired, Wi-Fi, or mixed. For example, the main PC can connect 
 
 **Important:** Do not run separate Hasapla server instances against copies of the database on each checkout PC. That would create separate stock and sales records. Do not put the SQLite database file on a shared network drive; all tills must send requests to the one running Hasapla server on the main PC.
 
-## Run on Windows
+## Windows installation — no Python on store computers
 
-1. Install Python 3.11 or newer from python.org and enable the Python PATH option.
-2. Extract/clone this repository on the main PC (or the only checkout PC in a one-till setup).
-3. Before disconnecting the market PC from the internet, run `prepare_offline_packages.bat` on a Windows PC with internet access and the same Python version/architecture. Copy the generated `wheelhouse` folder with the full Hasapla folder. Then run `start_hasapla.bat`; it installs only from the local wheelhouse and never attempts an online package download.
-4. The browser opens. Create your own administrator username and a unique password of at least 12 characters. This is a one-time setup; the password hash is stored in the local database, not in the source code.
-5. Add products from ADMIN on the market PC. Enter each product name, unique barcode, price and opening stock. Set Unit to `Kilogram (weighed)` for loose produce; enter price per kg and opening stock in kg. In KASSA, choose `Weighed item label`, select the produce, enter the weight measured on the separate scale, then print the generated barcode label. Scan that label at checkout; it can be used only once. A USB barcode scanner that types into the focused barcode field is supported.
-6. If the PC was off and you recorded sales on paper, open Admin → Sales history → Enter manual sale. Enter the original sale date, payment type, each product and quantity, then save. Hasapla adds the transaction to sales history, marks it as Manual, and deducts the sold quantities from stock. Enter each separate receipt as a separate manual sale; check stock first so the same sales are not entered twice.
-7. To start Hasapla automatically at every Windows sign-in, double-click `install_autostart.bat` once. Keep the Hasapla folder in the same location. Windows will launch the server and open the local browser when that account signs in.
-8. For a single till, choose KASSA on the market PC. For multiple tills, connect the other devices to the same private LAN and use the main PC's local IP address as described above.
+1. Download the latest **Hasapla-Windows** artifact from the successful GitHub Actions run (Actions → Hasapla checks → Windows executable → Hasapla-Windows), extract it and place `Hasapla.exe` in a permanent folder on the one main market PC.
+2. Double-click `Hasapla.exe`. It contains the application, Flask server and local browser assets. Python is not required on the market server or on any cashier terminal.
+3. On first launch, create the Admin username and a unique password of at least 12 characters on the market PC.
+4. On the main PC, open the local address shown by Hasapla. On each additional till, open `http://<MAIN-PC-IP>:8765` in an ordinary browser and choose KASSA. No Hasapla installation, Python, or separate database is needed on those tills.
+5. Keep the main PC powered on during store hours and reserve its local IP address in the router. A private router/switch is required for multi-till LAN operation, but public internet is not.
+6. The source build script `build_windows.bat` is for developers only; Python is needed only on the build computer, never at the supermarket.
 
 The database and configuration are stored outside the repository:
 
@@ -56,6 +54,19 @@ The database and configuration are stored outside the repository:
 
 Do not delete the data directory. The repository does not contain live store data. Reinstalling or updating the application does not require deleting this data folder; keep it to preserve products, users and sales.
 
+
+## Automatic off-device backups
+
+- The main Hasapla server creates a verified backup immediately after startup when no valid backup exists, then checks every six hours and creates a new snapshot at least once every seven days.
+- Backups are stored outside the live application and database folders: normally `C:\\ProgramData\\Hasapla\\Backups` on Windows. The location can be changed with `HASAPLA_BACKUP_DIR`.
+- Each backup folder contains the SQLite database, the Hasapla configuration file needed to preserve the session-signing/device keys, and a manifest with a SHA-256 checksum and table row counts.
+- Hasapla runs SQLite's integrity check and compares table row counts before accepting a backup. Failed or incomplete backup attempts are not counted as successful.
+- After a new verified backup, automatic cleanup removes verified snapshots older than 30 days, while always keeping at least the two newest verified backups. Unverified folders are never automatically deleted.
+- The Admin backup endpoint downloads a newly verified snapshot. Admin can inspect backup status at `/api/admin/backup/status`.
+- Keep the backup drive healthy and make a separate periodic copy to a removable drive kept disconnected from the server. A backup on the same physical disk protects against application/database mistakes, but not disk failure, theft, fire or ransomware.
+- Restore procedure: stop Hasapla, preserve the current data folder, then copy `hasapla.sqlite3` and `config.json` from a verified backup folder into `%LOCALAPPDATA%\\Hasapla\\data`; restart and verify sales, stock and users before resuming checkout. Test restore on a spare PC before relying on it in production.
+
+The integrity checks prove that a snapshot is internally readable and matches the source table counts at backup time; they cannot prove that a sale was not already missing from the live database before that snapshot was made.
 ## Phone access on the same private LAN
 
 Find the main PC's private IPv4 address (for example, with `ipconfig` on Windows), then open:
@@ -66,7 +77,7 @@ Choose ADMIN and sign in. The phone uses the main PC's database; it is not a sep
 
 ## Build a Windows executable
 
-Run `build_windows.bat`. The executable is written to `dist\\Hasapla.exe`. The source-folder run method is recommended until the app has been tested on the actual store PC.
+The GitHub Actions workflow builds a Windows one-file executable automatically. Developers can also run `build_windows.bat` on a Windows build computer. The resulting `dist\\Hasapla.exe` is self-contained; Python is not required on the store server or cashier terminals.
 
 ## Important release limitations
 
@@ -107,4 +118,4 @@ Internet may remain connected if the store has it, but it is not a requirement f
 
 After 10 minutes without keyboard, touch, pointer, scroll, click, input or change activity, Hasapla shows its local logo and name full-screen. The lower-right credit reads **Developed by Sanjar Osmanov**. The first deliberate interaction wakes the register without activating the control underneath. The launcher opens Microsoft Edge in kiosk/full-screen mode when Edge is installed; otherwise it uses the default browser.
 
-The public internet can be unavailable indefinitely while the local register continues to operate. Features that inherently require external services (for example, remote cloud backup, bank-terminal authorization, online product feeds or tax-authority submission) are not part of this build and cannot be claimed as available offline. Confirm local fiscal and payment requirements before commercial deployment.
+The public internet can be unavailable indefinitely while the local register continues to operate. Weekly local backups run on the main server without internet access. Features that inherently require external services (for example, remote cloud backup, bank-terminal authorization, online product feeds or tax-authority submission) are not part of this build and cannot be claimed as available offline. Confirm local fiscal and payment requirements before commercial deployment.

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import secrets
 import sqlite3
+import sys
 import threading
+import time
 import webbrowser
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
@@ -18,11 +22,19 @@ from waitress import serve
 
 APP_NAME = "Hasapla"
 PORT = int(os.environ.get("HASAPLA_PORT", "8765"))
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 BASE_DIR = Path(os.environ.get(
     "HASAPLA_DATA_DIR",
     str(Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Hasapla" / "data")
 ))
 BASE_DIR.mkdir(parents=True, exist_ok=True)
+BACKUP_DIR = Path(os.environ.get(
+    "HASAPLA_BACKUP_DIR",
+    str(Path(os.environ.get("PROGRAMDATA", os.environ.get("LOCALAPPDATA", Path.home()))) / "Hasapla" / "Backups")
+))
+BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+if BACKUP_DIR.resolve() == BASE_DIR.resolve() or BASE_DIR.resolve() in BACKUP_DIR.resolve().parents:
+    raise RuntimeError("Hasapla backups must be stored outside the live data folder.")
 DB_PATH = BASE_DIR / "hasapla.sqlite3"
 CONFIG_PATH = BASE_DIR / "config.json"
 
@@ -45,7 +57,11 @@ def load_config():
     return config
 
 CONFIG = load_config()
-app = Flask(__name__)
+app = Flask(
+    __name__,
+    template_folder=str(RESOURCE_DIR / "templates"),
+    static_folder=str(RESOURCE_DIR / "static")
+)
 app.secret_key = CONFIG["secret_key"]
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
@@ -192,6 +208,144 @@ with connect() as con:
     if "weight_grams" not in item_columns:
         con.execute("ALTER TABLE sale_items ADD COLUMN weight_grams INTEGER NOT NULL DEFAULT 0")
     con.execute("PRAGMA journal_mode = WAL")
+
+BACKUP_INTERVAL = timedelta(days=7)
+BACKUP_RETENTION = timedelta(days=30)
+BACKUP_PREFIX = "hasapla-weekly-"
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def verify_backup_folder(folder):
+    try:
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        database = folder / "hasapla.sqlite3"
+        config = folder / "config.json"
+        if not database.is_file() or not config.is_file():
+            return False
+        if sha256_file(database) != manifest["database_sha256"]:
+            return False
+        con = sqlite3.connect(f"file:{database.as_posix()}?mode=ro", uri=True)
+        try:
+            integrity = con.execute("PRAGMA integrity_check").fetchone()[0]
+            if integrity != "ok":
+                return False
+            counts = {
+                row[0]: con.execute(f'SELECT COUNT(*) FROM "{row[0]}"').fetchone()[0]
+                for row in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            }
+        finally:
+            con.close()
+        return counts == manifest["table_rows"]
+    except (OSError, ValueError, KeyError, sqlite3.Error, TypeError):
+        return False
+
+def create_verified_backup():
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
+    final_dir = BACKUP_DIR / f"{BACKUP_PREFIX}{stamp}"
+    temp_dir = BACKUP_DIR / (".creating-" + stamp)
+    temp_dir.mkdir(parents=False, exist_ok=False)
+    try:
+        with db_lock:
+            source = sqlite3.connect(DB_PATH, timeout=30)
+            target = sqlite3.connect(temp_dir / "hasapla.sqlite3")
+            try:
+                source.backup(target, pages=256, sleep=0.05)
+                integrity = target.execute("PRAGMA integrity_check").fetchone()[0]
+                if integrity != "ok":
+                    raise RuntimeError("SQLite integrity check failed; backup was not accepted.")
+                table_rows = {
+                    row[0]: source.execute(f'SELECT COUNT(*) FROM "{row[0]}"').fetchone()[0]
+                    for row in source.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                    ).fetchall()
+                }
+                copied_rows = {
+                    row[0]: target.execute(f'SELECT COUNT(*) FROM "{row[0]}"').fetchone()[0]
+                    for row in target.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                    ).fetchall()
+                }
+                if copied_rows != table_rows:
+                    raise RuntimeError("Backup verification failed: table row counts do not match.")
+            finally:
+                target.close()
+                source.close()
+            shutil.copy2(CONFIG_PATH, temp_dir / "config.json")
+        manifest = {
+            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "database_sha256": sha256_file(temp_dir / "hasapla.sqlite3"),
+            "table_rows": table_rows,
+            "integrity_check": "ok",
+            "includes": ["hasapla.sqlite3", "config.json"]
+        }
+        (temp_dir / "manifest.json").write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        if not verify_backup_folder(temp_dir):
+            raise RuntimeError("Backup verification failed after writing its manifest.")
+        temp_dir.replace(final_dir)
+        prune_verified_backups()
+        return final_dir
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+
+def prune_verified_backups():
+    folders = sorted(
+        (p for p in BACKUP_DIR.glob(BACKUP_PREFIX + "*") if p.is_dir()),
+        key=lambda p: p.name,
+        reverse=True
+    )
+    verified = [p for p in folders if verify_backup_folder(p)]
+    # Never prune unverified copies and always retain at least the two newest
+    # verified backups. Cleanup runs only after a new verified backup exists.
+    if len(verified) < 2:
+        return
+    cutoff = datetime.now().timestamp() - BACKUP_RETENTION.total_seconds()
+    keep = set(verified[:2])
+    for folder in verified:
+        if folder in keep:
+            continue
+        try:
+            if folder.stat().st_mtime < cutoff:
+                shutil.rmtree(folder)
+        except OSError:
+            continue
+
+def latest_verified_backup_time():
+    folders = sorted(
+        (p for p in BACKUP_DIR.glob(BACKUP_PREFIX + "*") if p.is_dir()),
+        key=lambda p: p.name,
+        reverse=True
+    )
+    for folder in folders:
+        if verify_backup_folder(folder):
+            try:
+                return datetime.fromtimestamp(folder.stat().st_mtime).astimezone()
+            except OSError:
+                return None
+    return None
+
+def backup_scheduler():
+    while True:
+        try:
+            last_backup = latest_verified_backup_time()
+            if last_backup is None or datetime.now().astimezone() - last_backup >= BACKUP_INTERVAL:
+                create_verified_backup()
+        except Exception as exc:
+            print(f"Hasapla automatic backup failed: {exc}", flush=True)
+        time.sleep(6 * 60 * 60)
+
+def start_backup_scheduler():
+    threading.Thread(target=backup_scheduler, name="HasaplaBackup", daemon=True).start()
 
 def now():
     return datetime.now().astimezone().isoformat(timespec="seconds")
@@ -901,18 +1055,29 @@ def summary():
 @app.get("/api/admin/backup")
 @require_roles("admin")
 def database_backup():
-    backup_name = "hasapla-backup-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".sqlite3"
-    backup_path = BASE_DIR / backup_name
-    with db_lock:
-        source = sqlite3.connect(DB_PATH)
-        target = sqlite3.connect(backup_path)
-        try:
-            source.backup(target)
-        finally:
-            target.close()
-            source.close()
-    return send_file(backup_path, as_attachment=True, download_name=backup_name,
+    backup_folder = create_verified_backup()
+    backup_path = backup_folder / "hasapla.sqlite3"
+    return send_file(backup_path, as_attachment=True, download_name=backup_path.name,
                      mimetype="application/vnd.sqlite3")
+
+@app.get("/api/admin/backup/status")
+@require_roles("admin")
+def database_backup_status():
+    folders = sorted(
+        (p for p in BACKUP_DIR.glob(BACKUP_PREFIX + "*") if p.is_dir()),
+        key=lambda p: p.name,
+        reverse=True
+    )
+    verified = [p for p in folders if verify_backup_folder(p)]
+    latest = verified[0] if verified else None
+    return jsonify(
+        backup_directory=str(BACKUP_DIR),
+        schedule_days=7,
+        retention_days=30,
+        verified_backups=len(verified),
+        latest_backup=latest.name if latest else None,
+        latest_backup_verified=bool(latest)
+    )
 
 @app.get("/api/admin/audit")
 @require_roles("admin")
@@ -946,5 +1111,6 @@ if __name__ == "__main__":
     print(f"{APP_NAME} data folder: {BASE_DIR}")
     print(f"Local PC: http://127.0.0.1:{PORT}")
     print(f"Phone on the same private Wi-Fi: http://<MARKET-PC-IP>:{PORT}")
+    start_backup_scheduler()
     threading.Timer(1.2, open_browser).start()
     serve(app, host="0.0.0.0", port=PORT, threads=8)

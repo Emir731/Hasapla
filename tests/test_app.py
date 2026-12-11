@@ -367,3 +367,35 @@ def test_idle_brand_is_confirmed_developer_name_and_runtime_is_local():
     assert "https://" not in html and "http://" not in html
     assert "https://" not in js and "http://" not in js
     assert "fetch(" in js  # same-origin local API requests only
+
+
+def test_weekly_backup_is_outside_live_data_and_verified(tmp_path, monkeypatch):
+    client = fresh_client(tmp_path)
+    setup_admin(client)
+    backup_dir = tmp_path / "separate-backups"
+    monkeypatch.setattr(hasapla, "BACKUP_DIR", backup_dir)
+    folder = hasapla.create_verified_backup()
+    assert folder.parent == backup_dir
+    assert folder.parent != hasapla.BASE_DIR
+    assert hasapla.verify_backup_folder(folder)
+    assert (folder / "hasapla.sqlite3").is_file()
+    assert (folder / "config.json").is_file()
+    assert (folder / "manifest.json").is_file()
+
+
+def test_backup_retention_keeps_two_verified_backups(tmp_path, monkeypatch):
+    client = fresh_client(tmp_path)
+    setup_admin(client)
+    backup_dir = tmp_path / "retention-backups"
+    monkeypatch.setattr(hasapla, "BACKUP_DIR", backup_dir)
+    backup_dir.mkdir()
+    old = hasapla.create_verified_backup()
+    second = hasapla.create_verified_backup()
+    third = hasapla.create_verified_backup()
+    import os
+    old_time = (date.today() - timedelta(days=45)).strftime("%Y%m%d-%H%M%S")
+    old.rename(backup_dir / ("hasapla-weekly-" + old_time))
+    hasapla.prune_verified_backups()
+    remaining = [p for p in backup_dir.glob("hasapla-weekly-*") if p.is_dir()]
+    assert len(remaining) >= 2
+    assert all(hasapla.verify_backup_folder(p) for p in remaining)
