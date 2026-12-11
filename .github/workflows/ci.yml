@@ -28,8 +28,13 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -r requirements-dev.txt
       - run: pyinstaller --noconfirm --clean --onefile --name Hasapla --add-data "templates;templates" --add-data "static;static" app.py
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-package | Out-Null
+          Copy-Item dist/Hasapla.exe release-package/Hasapla.exe
+          Copy-Item start_hasapla.bat, install_autostart.bat, README.md release-package/
       - uses: actions/upload-artifact@v4
         with:
           name: Hasapla-Windows
-          path: dist/Hasapla.exe
+          path: release-package/
           retention-days: 30

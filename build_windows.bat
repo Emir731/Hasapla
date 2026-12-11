@@ -18,8 +18,10 @@ if errorlevel 1 goto :error
 pyinstaller --noconfirm --clean --onefile --name Hasapla --add-data "templates;templates" --add-data "static;static" app.py
 if errorlevel 1 goto :error
 echo.
-echo Build complete: dist\\Hasapla.exe
-echo Copy this EXE to the market server PC. Python is not needed there.
+copy /y "dist\\Hasapla.exe" "Hasapla.exe" >nul
+if errorlevel 1 goto :error
+echo Build complete: Hasapla.exe
+echo Copy Hasapla.exe and start_hasapla.bat to the market server PC. Python is not needed there.
 pause
 goto :eof
 :error

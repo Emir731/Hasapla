@@ -40,8 +40,8 @@ The network can be wired, Wi-Fi, or mixed. For example, the main PC can connect 
 
 ## Windows installation — no Python on store computers
 
-1. Download the latest **Hasapla-Windows** artifact from the successful GitHub Actions run (Actions → Hasapla checks → Windows executable → Hasapla-Windows), extract it and place `Hasapla.exe` in a permanent folder on the one main market PC.
-2. Double-click `Hasapla.exe`. It contains the application, Flask server and local browser assets. Python is not required on the market server or on any cashier terminal.
+1. Download the latest **Hasapla-Windows** artifact from the successful GitHub Actions run (Actions → Hasapla checks → Windows executable → Hasapla-Windows), extract the complete package into a permanent folder on the one main market PC.
+2. Double-click `start_hasapla.bat` (or `Hasapla.exe`). It contains the application, Flask server and local browser assets. Python is not required on the market server or on any cashier terminal.
 3. On first launch, create the Admin username and a unique password of at least 12 characters on the market PC.
 4. On the main PC, open the local address shown by Hasapla. On each additional till, open `http://<MAIN-PC-IP>:8765` in an ordinary browser and choose KASSA. No Hasapla installation, Python, or separate database is needed on those tills.
 5. Keep the main PC powered on during store hours and reserve its local IP address in the router. A private router/switch is required for multi-till LAN operation, but public internet is not.

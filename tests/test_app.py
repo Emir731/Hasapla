@@ -394,7 +394,12 @@ def test_backup_retention_keeps_two_verified_backups(tmp_path, monkeypatch):
     third = hasapla.create_verified_backup()
     import os
     old_time = (date.today() - timedelta(days=45)).strftime("%Y%m%d-%H%M%S")
-    old.rename(backup_dir / ("hasapla-weekly-" + old_time))
+    old_path = backup_dir / ("hasapla-weekly-" + old_time)
+    old.rename(old_path)
+    old_timestamp = (date.today() - timedelta(days=45)).strftime("%s")
+    import time
+    old_epoch = time.time() - 45 * 24 * 60 * 60
+    os.utime(old_path, (old_epoch, old_epoch))
     hasapla.prune_verified_backups()
     remaining = [p for p in backup_dir.glob("hasapla-weekly-*") if p.is_dir()]
     assert len(remaining) >= 2

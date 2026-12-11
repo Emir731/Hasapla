@@ -2,12 +2,13 @@
 setlocal
 cd /d "%~dp0"
 
-if not exist "dist\\Hasapla.exe" (
+if not exist "%~dp0Hasapla.exe" (
   echo ERROR: Hasapla.exe is missing.
-  echo Download the Windows Hasapla build or build it on a development PC first.
+  echo Extract the Hasapla-Windows package so Hasapla.exe is beside this file.
   pause
   exit /b 1
 )
 
+set HASAPLA_KIOSK=1
 echo Starting the Hasapla server. Python is not required.
-start "" "%~dp0dist\\Hasapla.exe"
+start "" "%~dp0Hasapla.exe"
