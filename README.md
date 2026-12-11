@@ -74,7 +74,7 @@ This repository is a functional development foundation, not a certified or fully
 
 The current LAN service uses HTTP. Do not expose port 8765 to the public internet or use it on public/shared Wi-Fi; credentials and sessions are not protected by TLS. Keep the service limited to a trusted private LAN. A production deployment needs trusted HTTPS or a private VPN/tunnel with appropriate device controls.
 
-The current build records cash/card payment type but does not connect to a bank terminal. It does not yet implement fiscal receipt/tax compliance, a cash drawer, refunds/voids, scheduled off-device backups, backup restore UI, synchronization between separate server installations or signed installer updates. Those require store/country-specific decisions and testing.
+The current build records cash/card payment type but does not connect to a bank terminal. It does not yet implement fiscal receipt/tax compliance, a cash drawer, scheduled off-device backups, backup restore UI, synchronization between separate server installations or signed installer updates. Partial sale returns are recorded with a return reason and optional stock restocking; actual cash/card refund execution is still performed outside Hasapla. Those require store/country-specific decisions and testing.
 
 
 ## Weighed produce and printers
@@ -82,5 +82,6 @@ The current build records cash/card payment type but does not connect to a bank 
 - Loose produce is configured as `Kilogram (weighed)`. Stock is stored internally in whole grams.
 - The cashier weighs the package on a separate scale, chooses the product, and enters kg to three decimal places. Hasapla calculates the price and creates a unique one-use Code 128 label.
 - The label print layout is 58 mm and uses the installed Windows printer driver. This is browser printing, not direct printer-language integration.
-- The customer receipt is formatted for compact thermal printing. Select the installed 58 mm or 80 mm printer profile in the browser print dialog and test alignment first.
+- The customer receipt is formatted for compact thermal printing.
+- Admin can record partial returns from sales history. Each sale line is limited to the remaining unreturned quantity; weighed packages are returned as a complete label item. Returned goods are added back to inventory only when the admin explicitly checks the restock option. Select the installed 58 mm or 80 mm printer profile in the browser print dialog and test alignment first.
 - Fiscal certification, tax authority integration, payment terminal integration and cash drawer control are not included or certified; confirm local requirements before commercial use.
