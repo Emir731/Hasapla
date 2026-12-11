@@ -251,3 +251,67 @@ def test_manual_sale_is_not_allowed_from_phone_admin(tmp_path):
         environ_base={"REMOTE_ADDR": "192.168.1.25"},
     )
     assert response.status_code == 403
+
+
+def test_weighed_label_price_and_one_time_sale(tmp_path):
+    client = fresh_client(tmp_path)
+    csrf = setup_admin(client)
+    created = client.post("/api/products", json={
+        "code": "POTATO-KG", "name": "Potatoes", "category": "Produce",
+        "price_cents": 350, "quantity": 10.0, "unit_type": "kg"
+    }, headers={"X-CSRF-Token": csrf})
+    assert created.status_code == 201
+    product = created.get_json()["product"]
+    assert product["unit_type"] == "kg"
+    assert product["quantity"] == 10.0
+
+    opened = client.post("/api/kassa/open", json={})
+    kcsrf = opened.get_json()["csrf"]
+    label = client.post("/api/weighed-labels", json={
+        "product_id": product["id"], "weight_grams": 1250
+    }, headers={"X-CSRF-Token": kcsrf})
+    assert label.status_code == 201
+    label_data = label.get_json()
+    assert label_data["total_cents"] == 438
+
+    sale = client.post("/api/sales", json={
+        "items": [{"label_code": label_data["label_code"]}],
+        "payment_method": "cash", "amount_tendered_cents": 500
+    }, headers={"X-CSRF-Token": kcsrf})
+    assert sale.status_code == 201
+    result = sale.get_json()
+    assert result["total_cents"] == 438
+    assert result["change_cents"] == 62
+    assert result["items"][0]["weight_grams"] == 1250
+
+    duplicate = client.post("/api/sales", json={
+        "items": [{"label_code": label_data["label_code"]}],
+        "payment_method": "cash", "amount_tendered_cents": 500
+    }, headers={"X-CSRF-Token": kcsrf})
+    assert duplicate.status_code == 409
+    product_after = client.get("/api/products").get_json()["products"][0]
+    assert product_after["quantity"] == 8.75
+
+
+def test_weighed_sale_cannot_oversell_with_two_labels(tmp_path):
+    client = fresh_client(tmp_path)
+    csrf = setup_admin(client)
+    product = client.post("/api/products", json={
+        "code": "APPLE-KG", "name": "Apples", "category": "Produce",
+        "price_cents": 400, "quantity": 1.0, "unit_type": "kg"
+    }, headers={"X-CSRF-Token": csrf}).get_json()["product"]
+    kcsrf = client.post("/api/kassa/open", json={}).get_json()["csrf"]
+    labels = []
+    for _ in range(2):
+        response = client.post("/api/weighed-labels", json={
+            "product_id": product["id"], "weight_grams": 700
+        }, headers={"X-CSRF-Token": kcsrf})
+        assert response.status_code == 201
+        labels.append(response.get_json()["label_code"])
+    response = client.post("/api/sales", json={
+        "items": [{"label_code": labels[0]}, {"label_code": labels[1]}],
+        "payment_method": "cash", "amount_tendered_cents": 1000
+    }, headers={"X-CSRF-Token": kcsrf})
+    assert response.status_code == 409
+    assert client.get("/api/sales").status_code == 403
+    assert client.get("/api/products").get_json()["products"][0]["quantity"] == 1.0

@@ -689,6 +689,8 @@ def create_manual_sale():
             ).fetchone()
             if not product:
                 return jsonify(error="A selected product is no longer available."), 409
+            if product["unit_type"] != "each":
+                return jsonify(error="Enter weighed labels through the register; manual ledger entry currently supports unit products only."), 400
             available = con.execute(
                 """SELECT COALESCE(SUM(quantity),0) q FROM stock_batches
                 WHERE product_id=? AND (expiry_date IS NULL OR expiry_date>=?)""",
