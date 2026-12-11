@@ -599,7 +599,7 @@ def create_sale():
 @require_roles("admin")
 def sales_history():
     with connect() as con:
-        rows = con.execute("SELECT * FROM sales ORDER BY id DESC LIMIT 300").fetchall()
+        rows = con.execute("SELECT * FROM sales ORDER BY created_at DESC, id DESC LIMIT 300").fetchall()
         return jsonify(sales=[dict(r) for r in rows])
 
 @app.get("/api/sales/<int:sale_id>")

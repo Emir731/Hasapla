@@ -48,7 +48,7 @@ function manualSaleDialog(){
  $("#manualSaleForm").addEventListener("submit",async function(e){
   e.preventDefault();
   var rows=Array.from(document.querySelectorAll(".manual-sale-row"));
-  var items=rows.map(function(row){return {product_id:Number(row.querySelector(".manual-sale-product").value),quantity:Number(row.querySelector(".manual-sale-qty").value)}});
+  var grouped={};rows.forEach(function(row){var id=Number(row.querySelector(".manual-sale-product").value),qty=Number(row.querySelector(".manual-sale-qty").value);grouped[id]=(grouped[id]||0)+qty});var items=Object.keys(grouped).map(function(id){return {product_id:Number(id),quantity:grouped[id]}});
   if(!items.length||items.some(function(x){return !x.product_id||!Number.isInteger(x.quantity)||x.quantity<1}))return toast("Select a product and enter a valid quantity on every row.",true);
   if(!confirm("Save this manual sale and reduce stock?"))return;
   try{
