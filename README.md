@@ -12,7 +12,8 @@ Hasapla is a local-first supermarket POS and inventory application. One market P
 - Barcode/QR code lookup; USB scanners that type into the focused field are supported
 - Product price, stock batches, expiration dates, stock movement history
 - Out-of-stock and seven-day expiration alerts
-- Cash/card sale recording and printable browser receipt
+- Cash/card sale recording and compact thermal-print receipt
+- Per-kilogram products, manual weight entry, one-use Code 128 labels and gram-accurate stock deduction
 - Admin user accounts, audit history and manual database backup
 - Manual paper-ledger sale entry after power/network interruptions, with stock deduction and a visible Manual label
 - Responsive admin pages for the owner's phone
@@ -43,7 +44,7 @@ The network can be wired, Wi-Fi, or mixed. For example, the main PC can connect 
 2. Extract/clone this repository on the main PC (or the only checkout PC in a one-till setup).
 3. Double-click `start_hasapla.bat`. On the first run, it creates a private Python environment and installs the required packages; this first setup needs internet access.
 4. The browser opens. Create your own administrator username and a unique password of at least 12 characters. This is a one-time setup; the password hash is stored in the local database, not in the source code.
-5. Add products from ADMIN on the market PC. Enter each product name, unique barcode, price and opening stock. A USB barcode scanner that types into the focused barcode field is supported.
+5. Add products from ADMIN on the market PC. Enter each product name, unique barcode, price and opening stock. Set Unit to `Kilogram (weighed)` for loose produce; enter price per kg and opening stock in kg. In KASSA, choose `Weighed item label`, select the produce, enter the weight measured on the separate scale, then print the generated barcode label. Scan that label at checkout; it can be used only once. A USB barcode scanner that types into the focused barcode field is supported.
 6. If the PC was off and you recorded sales on paper, open Admin → Sales history → Enter manual sale. Enter the original sale date, payment type, each product and quantity, then save. Hasapla adds the transaction to sales history, marks it as Manual, and deducts the sold quantities from stock. Enter each separate receipt as a separate manual sale; check stock first so the same sales are not entered twice.
 7. To start Hasapla automatically at every Windows sign-in, double-click `install_autostart.bat` once. Keep the Hasapla folder in the same location. Windows will launch the server and open the local browser when that account signs in.
 8. For a single till, choose KASSA on the market PC. For multiple tills, connect the other devices to the same private LAN and use the main PC's local IP address as described above.
@@ -74,3 +75,12 @@ This repository is a functional development foundation, not a certified or fully
 The current LAN service uses HTTP. Do not expose port 8765 to the public internet or use it on public/shared Wi-Fi; credentials and sessions are not protected by TLS. Keep the service limited to a trusted private LAN. A production deployment needs trusted HTTPS or a private VPN/tunnel with appropriate device controls.
 
 The current build records cash/card payment type but does not connect to a bank terminal. It does not yet implement fiscal receipt/tax compliance, a cash drawer, refunds/voids, scheduled off-device backups, backup restore UI, synchronization between separate server installations or signed installer updates. Those require store/country-specific decisions and testing.
+
+
+## Weighed produce and printers
+
+- Loose produce is configured as `Kilogram (weighed)`. Stock is stored internally in whole grams.
+- The cashier weighs the package on a separate scale, chooses the product, and enters kg to three decimal places. Hasapla calculates the price and creates a unique one-use Code 128 label.
+- The label print layout is 58 mm and uses the installed Windows printer driver. This is browser printing, not direct printer-language integration.
+- The customer receipt is formatted for compact thermal printing. Select the installed 58 mm or 80 mm printer profile in the browser print dialog and test alignment first.
+- Fiscal certification, tax authority integration, payment terminal integration and cash drawer control are not included or certified; confirm local requirements before commercial use.

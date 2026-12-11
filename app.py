@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS products (
  name TEXT NOT NULL,
  category TEXT NOT NULL DEFAULT 'General',
  price_cents INTEGER NOT NULL DEFAULT 0 CHECK(price_cents >= 0),
+ unit_type TEXT NOT NULL DEFAULT 'each' CHECK(unit_type IN ('each','kg')),
  active INTEGER NOT NULL DEFAULT 1,
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL
@@ -105,8 +106,21 @@ CREATE TABLE IF NOT EXISTS sale_items (
  product_name TEXT NOT NULL,
  unit_price_cents INTEGER NOT NULL,
  quantity INTEGER NOT NULL,
- line_total_cents INTEGER NOT NULL
+ line_total_cents INTEGER NOT NULL,
+ weight_grams INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS weighed_labels (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ label_code TEXT NOT NULL UNIQUE,
+ product_id INTEGER NOT NULL REFERENCES products(id),
+ weight_grams INTEGER NOT NULL CHECK(weight_grams > 0),
+ unit_price_cents INTEGER NOT NULL,
+ total_cents INTEGER NOT NULL,
+ created_at TEXT NOT NULL,
+ used_at TEXT,
+ sale_id INTEGER REFERENCES sales(id)
+);
+CREATE INDEX IF NOT EXISTS idx_weighed_labels_code ON weighed_labels(label_code);
 CREATE TABLE IF NOT EXISTS stock_movements (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  product_id INTEGER REFERENCES products(id),
@@ -150,6 +164,12 @@ with connect() as con:
         con.execute("ALTER TABLE sales ADD COLUMN source TEXT NOT NULL DEFAULT 'pos'")
     if "note" not in sale_columns:
         con.execute("ALTER TABLE sales ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+    product_columns = {row["name"] for row in con.execute("PRAGMA table_info(products)").fetchall()}
+    if "unit_type" not in product_columns:
+        con.execute("ALTER TABLE products ADD COLUMN unit_type TEXT NOT NULL DEFAULT 'each'")
+    item_columns = {row["name"] for row in con.execute("PRAGMA table_info(sale_items)").fetchall()}
+    if "weight_grams" not in item_columns:
+        con.execute("ALTER TABLE sale_items ADD COLUMN weight_grams INTEGER NOT NULL DEFAULT 0")
     con.execute("PRAGMA journal_mode = WAL")
 
 def now():
@@ -228,12 +248,12 @@ def product_row(con, row):
         "SELECT MIN(expiry_date) AS d FROM stock_batches WHERE product_id=? AND quantity>0 AND expiry_date IS NOT NULL",
         (row["id"],)
     ).fetchone()["d"]
-    return {
-        "id": row["id"], "code": row["code"], "name": row["name"],
-        "category": row["category"], "price_cents": row["price_cents"],
-        "quantity": qty, "sellable_quantity": sellable,
-        "next_expiry": expiry, "active": bool(row["active"])
-    }
+    unit_type = row["unit_type"] if "unit_type" in row.keys() else "each"
+    divisor = 1000 if unit_type == "kg" else 1
+    return {"id":row["id"],"code":row["code"],"name":row["name"],
+        "category":row["category"],"price_cents":row["price_cents"],"unit_type":unit_type,
+        "quantity":qty/divisor,"sellable_quantity":sellable/divisor,
+        "next_expiry":expiry,"active":bool(row["active"])} 
 
 def actor_name():
     return session.get("username") or ("Kassa" if current_role() == "cashier" else "System")
@@ -354,23 +374,25 @@ def add_product():
     code = str(data.get("code", "")).strip()
     name = str(data.get("name", "")).strip()
     category = str(data.get("category", "General")).strip() or "General"
+    unit_type = str(data.get("unit_type", "each"))
     try:
         price = int(data.get("price_cents", 0))
-        quantity = int(data.get("quantity", 0))
+        quantity_value = float(data.get("quantity", 0))
+        quantity = int(round(quantity_value * (1000 if unit_type == "kg" else 1)))
     except (TypeError, ValueError):
         return jsonify(error="Price and quantity must be valid numbers."), 400
     expiry = str(data.get("expiry_date", "")).strip() or None
     if not code or len(code) > 100 or not name or len(name) > 160:
         return jsonify(error="A valid barcode/QR code and product name are required."), 400
-    if price < 0 or quantity < 0 or quantity > 1000000:
-        return jsonify(error="Price or quantity is outside the allowed range."), 400
+    if unit_type not in ("each","kg") or price < 0 or quantity < 0 or quantity > 100000000:
+        return jsonify(error="Price, unit or quantity is outside the allowed range."), 400
     if expiry and not valid_date(expiry):
         return jsonify(error="Expiration date must be a valid YYYY-MM-DD date."), 400
     with db_lock, connect() as con:
         try:
             cur = con.execute(
-                "INSERT INTO products(code,name,category,price_cents,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                (code, name, category, price, now(), now())
+                "INSERT INTO products(code,name,category,price_cents,unit_type,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                (code,name,category,price,unit_type,now(),now())
             )
         except sqlite3.IntegrityError:
             return jsonify(error="This code is already assigned to another product."), 409
@@ -404,12 +426,17 @@ def update_product(pid):
             price = int(data.get("price_cents", p["price_cents"]))
         except (TypeError, ValueError):
             return jsonify(error="Invalid price."), 400
+        unit_type = str(data.get("unit_type", p["unit_type"]))
+        if unit_type not in ("each","kg"): return jsonify(error="Unit must be each or kg."),400
+        if unit_type != p["unit_type"]:
+            stock_now=con.execute("SELECT COALESCE(SUM(quantity),0) q FROM stock_batches WHERE product_id=?",(pid,)).fetchone()["q"]
+            if stock_now: return jsonify(error="Adjust stock to zero before changing the unit."),409
         if not code or not name or price < 0:
             return jsonify(error="Code, name and a non-negative price are required."), 400
         try:
             con.execute(
-                "UPDATE products SET code=?,name=?,category=?,price_cents=?,updated_at=? WHERE id=?",
-                (code, name, category or "General", price, now(), pid)
+                "UPDATE products SET code=?,name=?,category=?,price_cents=?,unit_type=?,updated_at=? WHERE id=?",
+                (code,name,category or "General",price,unit_type,now(),pid)
             )
         except sqlite3.IntegrityError:
             return jsonify(error="This code is already assigned to another product."), 409
@@ -440,50 +467,38 @@ def valid_date(value):
 @app.post("/api/stock/adjust")
 @require_roles("admin")
 def adjust_stock():
-    data = request.get_json(silent=True) or {}
-    pid = data.get("product_id")
-    try:
-        delta = int(data.get("quantity_change"))
-    except (TypeError, ValueError):
-        return jsonify(error="Quantity change must be an integer."), 400
-    expiry = str(data.get("expiry_date", "")).strip() or None
-    reason = str(data.get("reason", "Stock adjustment")).strip()[:200]
-    if not delta or abs(delta) > 1000000:
-        return jsonify(error="Enter a non-zero quantity change."), 400
-    if expiry and not valid_date(expiry):
-        return jsonify(error="Invalid expiration date."), 400
-    with db_lock, connect() as con:
-        p = con.execute("SELECT * FROM products WHERE id=? AND active=1", (pid,)).fetchone()
-        if not p:
-            return jsonify(error="Product not found."), 404
-        current = con.execute("SELECT COALESCE(SUM(quantity),0) q FROM stock_batches WHERE product_id=?", (pid,)).fetchone()["q"]
-        if current + delta < 0:
-            return jsonify(error=f"Only {current} units are currently in stock."), 409
-        if delta > 0:
-            con.execute(
-                "INSERT INTO stock_batches(product_id,quantity,expiry_date,created_at) VALUES(?,?,?,?)",
-                (pid, delta, expiry, now())
-            )
+    data=request.get_json(silent=True) or {}; pid=data.get("product_id")
+    expiry=str(data.get("expiry_date","")).strip() or None
+    reason=str(data.get("reason","Stock adjustment")).strip()[:200]
+    if expiry and not valid_date(expiry): return jsonify(error="Invalid expiration date."),400
+    with db_lock,connect() as con:
+        p=con.execute("SELECT * FROM products WHERE id=? AND active=1",(pid,)).fetchone()
+        if not p: return jsonify(error="Product not found."),404
+        try:
+            raw=float(data.get("quantity_change"))
+            delta=int(round(raw*(1000 if p["unit_type"]=="kg" else 1)))
+        except (TypeError,ValueError): return jsonify(error="Quantity change must be numeric."),400
+        if not delta or abs(delta)>100000000: return jsonify(error="Enter a non-zero quantity change."),400
+        current=con.execute("SELECT COALESCE(SUM(quantity),0) q FROM stock_batches WHERE product_id=?",(pid,)).fetchone()["q"]
+        if current+delta<0:
+            shown=current/1000 if p["unit_type"]=="kg" else current
+            return jsonify(error=f"Only {shown:g} units are currently in stock."),409
+        if delta>0:
+            con.execute("INSERT INTO stock_batches(product_id,quantity,expiry_date,created_at) VALUES(?,?,?,?)",(pid,delta,expiry,now()))
         else:
-            remaining = -delta
-            batches = con.execute(
-                """SELECT id,quantity FROM stock_batches WHERE product_id=? AND quantity>0
-                ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date, id""",
-                (pid,)
-            ).fetchall()
+            remaining=-delta
+            batches=con.execute("""SELECT id,quantity FROM stock_batches WHERE product_id=? AND quantity>0
+                ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END,expiry_date,id""",(pid,)).fetchall()
             for batch in batches:
-                take = min(remaining, batch["quantity"])
-                con.execute("UPDATE stock_batches SET quantity=quantity-? WHERE id=?", (take, batch["id"]))
-                remaining -= take
-                if remaining == 0:
-                    break
-        con.execute(
-            """INSERT INTO stock_movements(product_id,product_name,code,quantity_change,reason,expiry_date,actor,created_at)
-            VALUES(?,?,?,?,?,?,?,?)""",
-            (pid, p["name"], p["code"], delta, reason, expiry, actor_name(), now())
-        )
-        audit(con, actor_name(), "stock_adjusted", {"product_id": pid, "delta": delta, "reason": reason})
-        return jsonify(quantity=current + delta)
+                take=min(remaining,batch["quantity"])
+                con.execute("UPDATE stock_batches SET quantity=quantity-? WHERE id=?",(take,batch["id"]))
+                remaining-=take
+                if remaining==0: break
+        con.execute("""INSERT INTO stock_movements(product_id,product_name,code,quantity_change,reason,expiry_date,actor,created_at)
+            VALUES(?,?,?,?,?,?,?,?)""",(pid,p["name"],p["code"],delta,reason,expiry,actor_name(),now()))
+        audit(con,actor_name(),"stock_adjusted",{"product_id":pid,"delta":delta,"reason":reason})
+        return jsonify(quantity=(current+delta)/(1000 if p["unit_type"]=="kg" else 1))
+
 
 @app.get("/api/stock/alerts")
 @require_roles("admin", "cashier")
@@ -511,89 +526,113 @@ def stock_alerts():
             expiring=[dict(r, expired=r["expiry_date"] < today.isoformat()) for r in exp]
         )
 
-@app.post("/api/sales")
-@require_roles("admin", "cashier")
-def create_sale():
-    data = request.get_json(silent=True) or {}
-    items = data.get("items")
-    method = data.get("payment_method", "cash")
-    if not isinstance(items, list) or not items or len(items) > 100:
-        return jsonify(error="The cart is empty or too large."), 400
-    if method not in ("cash", "card"):
-        return jsonify(error="Unsupported payment method."), 400
-    try:
-        tendered = int(data.get("amount_tendered_cents", 0))
-    except (TypeError, ValueError):
-        return jsonify(error="Invalid payment amount."), 400
-    with db_lock, connect() as con:
-        # Lock before reading stock so concurrent tills cannot sell the same final units.
+
+@app.post("/api/weighed-labels")
+@require_roles("admin","cashier")
+def create_weighed_label():
+    data=request.get_json(silent=True) or {}
+    try: pid=int(data.get("product_id")); grams=int(data.get("weight_grams"))
+    except (TypeError,ValueError): return jsonify(error="Choose a weighed product and enter weight in grams."),400
+    if grams<1 or grams>100000: return jsonify(error="Weight must be between 1 g and 100 kg."),400
+    with db_lock,connect() as con:
         con.execute("BEGIN IMMEDIATE")
-        prepared = []
-        subtotal = 0
+        p=con.execute("SELECT * FROM products WHERE id=? AND active=1",(pid,)).fetchone()
+        if not p or p["unit_type"]!="kg": return jsonify(error="Select an active product sold by kilogram."),404
+        available=con.execute("""SELECT COALESCE(SUM(quantity),0) q FROM stock_batches
+            WHERE product_id=? AND (expiry_date IS NULL OR expiry_date>=?)""",(pid,date.today().isoformat())).fetchone()["q"]
+        if available<grams: return jsonify(error="Not enough stock for this weight."),409
+        total=(p["price_cents"]*grams+500)//1000; code="W"+secrets.token_hex(10).upper()
+        con.execute("""INSERT INTO weighed_labels(label_code,product_id,weight_grams,unit_price_cents,total_cents,created_at)
+            VALUES(?,?,?,?,?,?)""",(code,pid,grams,p["price_cents"],total,now()))
+        audit(con,actor_name(),"weighed_label_created",{"label_code":code,"product_id":pid,"weight_grams":grams,"total_cents":total})
+    return jsonify(label_code=code,product_name=p["name"],product_code=p["code"],weight_grams=grams,
+        unit_price_cents=p["price_cents"],total_cents=total,created_at=now()),201
+
+@app.get("/api/weighed-labels/<label_code>")
+@require_roles("admin","cashier")
+def get_weighed_label(label_code):
+    with connect() as con:
+        row=con.execute("""SELECT l.*,p.name product_name,p.code product_code,p.active
+            FROM weighed_labels l JOIN products p ON p.id=l.product_id WHERE l.label_code=?""",(label_code,)).fetchone()
+        if not row or not row["active"]: return jsonify(error="Weighed label not found."),404
+        if row["used_at"]: return jsonify(error="This weighed label has already been used."),409
+        return jsonify(label_code=row["label_code"],product_id=row["product_id"],product_name=row["product_name"],
+            product_code=row["product_code"],weight_grams=row["weight_grams"],unit_price_cents=row["unit_price_cents"],
+            total_cents=row["total_cents"])
+
+@app.post("/api/sales")
+@require_roles("admin","cashier")
+def create_sale():
+    data=request.get_json(silent=True) or {}; items=data.get("items"); method=data.get("payment_method","cash")
+    if not isinstance(items,list) or not items or len(items)>100: return jsonify(error="The cart is empty or too large."),400
+    if method not in ("cash","card"): return jsonify(error="Unsupported payment method."),400
+    try: tendered=int(data.get("amount_tendered_cents",0))
+    except (TypeError,ValueError): return jsonify(error="Invalid payment amount."),400
+    with db_lock,connect() as con:
+        con.execute("BEGIN IMMEDIATE"); prepared=[]; subtotal=0; seen=set(); reserved={}
         for item in items:
-            try:
-                pid, qty = int(item["product_id"]), int(item["quantity"])
-            except (KeyError, TypeError, ValueError):
-                return jsonify(error="Invalid cart item."), 400
-            if qty < 1 or qty > 10000:
-                return jsonify(error="Invalid item quantity."), 400
-            p = con.execute("SELECT * FROM products WHERE id=? AND active=1", (pid,)).fetchone()
-            if not p:
-                return jsonify(error="A product in the cart is no longer available."), 409
-            available = con.execute(
-                "SELECT COALESCE(SUM(quantity),0) q FROM stock_batches WHERE product_id=? AND (expiry_date IS NULL OR expiry_date>=?)",
-                (pid, date.today().isoformat())
-            ).fetchone()["q"]
-            if available < qty:
-                return jsonify(error=f"Not enough stock for {p['name']}. Available: {available}."), 409
-            line = p["price_cents"] * qty
-            subtotal += line
-            prepared.append((p, qty, line))
-        total = subtotal
-        if method == "cash" and tendered < total:
-            return jsonify(error="Cash received is less than the total."), 400
-        if method == "card":
-            tendered = total
-        change = tendered - total if method == "cash" else 0
-        receipt = "H" + datetime.now().strftime("%Y%m%d%H%M%S") + secrets.token_hex(2).upper()
-        cur = con.execute(
-            """INSERT INTO sales(receipt_no,subtotal_cents,total_cents,payment_method,amount_tendered_cents,change_cents,cashier,created_at)
-            VALUES(?,?,?,?,?,?,?,?)""",
-            (receipt, subtotal, total, method, tendered, change, actor_name(), now())
-        )
-        sale_id = cur.lastrowid
-        for p, qty, line in prepared:
-            con.execute(
-                """INSERT INTO sale_items(sale_id,product_id,code,product_name,unit_price_cents,quantity,line_total_cents)
-                VALUES(?,?,?,?,?,?,?)""",
-                (sale_id, p["id"], p["code"], p["name"], p["price_cents"], qty, line)
-            )
-            remaining = qty
-            batches = con.execute(
-                """SELECT id,quantity,expiry_date FROM stock_batches
-                WHERE product_id=? AND quantity>0 AND (expiry_date IS NULL OR expiry_date>=?)
-                ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date, id""",
-                (p["id"], date.today().isoformat())
-            ).fetchall()
+            code=str(item.get("label_code","")).strip()
+            if code:
+                if code in seen: return jsonify(error="A weighed label cannot be scanned twice."),400
+                seen.add(code)
+                label=con.execute("""SELECT l.*,p.name,p.code,p.active,p.unit_type FROM weighed_labels l
+                    JOIN products p ON p.id=l.product_id WHERE l.label_code=?""",(code,)).fetchone()
+                if not label or not label["active"] or label["unit_type"]!="kg": return jsonify(error="Weighed label is invalid."),409
+                if label["used_at"]: return jsonify(error="This weighed label has already been used."),409
+                avail=con.execute("""SELECT COALESCE(SUM(quantity),0) q FROM stock_batches
+                    WHERE product_id=? AND (expiry_date IS NULL OR expiry_date>=?)""",(label["product_id"],date.today().isoformat())).fetchone()["q"]
+                needed=reserved.get(label["product_id"],0)+label["weight_grams"]
+                if avail<needed: return jsonify(error=f"Not enough stock for {label['name']}."),409
+                reserved[label["product_id"]]=needed; subtotal+=label["total_cents"]
+                prepared.append({"product_id":label["product_id"],"code":label["code"],"name":label["name"],
+                    "unit_price_cents":label["unit_price_cents"],"quantity":1,"weight_grams":label["weight_grams"],
+                    "line_total_cents":label["total_cents"],"label_code":code})
+            else:
+                try: pid,qty=int(item["product_id"]),int(item["quantity"])
+                except (KeyError,TypeError,ValueError): return jsonify(error="Invalid cart item."),400
+                if qty<1 or qty>10000: return jsonify(error="Invalid item quantity."),400
+                p=con.execute("SELECT * FROM products WHERE id=? AND active=1",(pid,)).fetchone()
+                if not p or p["unit_type"]!="each": return jsonify(error="Item unavailable or needs a weighed label."),409
+                avail=con.execute("""SELECT COALESCE(SUM(quantity),0) q FROM stock_batches
+                    WHERE product_id=? AND (expiry_date IS NULL OR expiry_date>=?)""",(pid,date.today().isoformat())).fetchone()["q"]
+                needed=reserved.get(pid,0)+qty
+                if avail<needed: return jsonify(error=f"Not enough stock for {p['name']}. Available: {avail}."),409
+                reserved[pid]=needed; line=p["price_cents"]*qty; subtotal+=line
+                prepared.append({"product_id":pid,"code":p["code"],"name":p["name"],"unit_price_cents":p["price_cents"],
+                    "quantity":qty,"weight_grams":0,"line_total_cents":line,"label_code":""})
+        if method=="cash" and tendered<subtotal: return jsonify(error="Cash received is less than the total."),400
+        if method=="card": tendered=subtotal
+        change=tendered-subtotal if method=="cash" else 0
+        receipt="H"+datetime.now().strftime("%Y%m%d%H%M%S")+secrets.token_hex(2).upper()
+        cur=con.execute("""INSERT INTO sales(receipt_no,subtotal_cents,total_cents,payment_method,amount_tendered_cents,
+            change_cents,cashier,created_at) VALUES(?,?,?,?,?,?,?,?)""",
+            (receipt,subtotal,subtotal,method,tendered,change,actor_name(),now()))
+        sale_id=cur.lastrowid
+        for item in prepared:
+            con.execute("""INSERT INTO sale_items(sale_id,product_id,code,product_name,unit_price_cents,quantity,
+                line_total_cents,weight_grams) VALUES(?,?,?,?,?,?,?,?)""",
+                (sale_id,item["product_id"],item["code"],item["name"],item["unit_price_cents"],item["quantity"],
+                 item["line_total_cents"],item["weight_grams"]))
+            remaining=item["weight_grams"] or item["quantity"]
+            batches=con.execute("""SELECT id,quantity FROM stock_batches WHERE product_id=? AND quantity>0
+                AND (expiry_date IS NULL OR expiry_date>=?) ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END,expiry_date,id""",
+                (item["product_id"],date.today().isoformat())).fetchall()
             for batch in batches:
-                take = min(remaining, batch["quantity"])
-                con.execute("UPDATE stock_batches SET quantity=quantity-? WHERE id=?", (take, batch["id"]))
-                remaining -= take
-                if remaining == 0:
-                    break
-            con.execute(
-                """INSERT INTO stock_movements(product_id,product_name,code,quantity_change,reason,expiry_date,actor,created_at)
-                VALUES(?,?,?,?,?,?,?,?)""",
-                (p["id"], p["name"], p["code"], -qty, "Sale " + receipt, None, actor_name(), now())
-            )
-        audit(con, actor_name(), "sale_completed", {"receipt": receipt, "total_cents": total})
-    return jsonify(
-        receipt_no=receipt, subtotal_cents=subtotal, total_cents=total,
-        amount_tendered_cents=tendered, change_cents=change,
-        created_at=now(),
-        items=[{"name": p["name"], "quantity": qty, "total_cents": line}
-               for p, qty, line in prepared]
-    ), 201
+                take=min(remaining,batch["quantity"]); con.execute("UPDATE stock_batches SET quantity=quantity-? WHERE id=?",(take,batch["id"]))
+                remaining-=take
+                if remaining==0: break
+            con.execute("""INSERT INTO stock_movements(product_id,product_name,code,quantity_change,reason,expiry_date,actor,created_at)
+                VALUES(?,?,?,?,?,?,?,?)""",(item["product_id"],item["name"],item["code"],
+                -(item["weight_grams"] or item["quantity"]),"Sale "+receipt,None,actor_name(),now()))
+            if item["label_code"]:
+                con.execute("UPDATE weighed_labels SET used_at=?,sale_id=? WHERE label_code=? AND used_at IS NULL",
+                    (now(),sale_id,item["label_code"]))
+        audit(con,actor_name(),"sale_completed",{"receipt":receipt,"total_cents":subtotal})
+    return jsonify(receipt_no=receipt,subtotal_cents=subtotal,total_cents=subtotal,
+        amount_tendered_cents=tendered,change_cents=change,created_at=now(),
+        items=[{"name":i["name"],"quantity":i["quantity"],"weight_grams":i["weight_grams"],
+            "total_cents":i["line_total_cents"]} for i in prepared]),201
+
 
 @app.get("/api/sales")
 @require_roles("admin")
