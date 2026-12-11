@@ -97,6 +97,7 @@ function initIdleDisplay(){
  function resetTimer(){if(timer)clearTimeout(timer);if(!overlay.classList.contains("active"))timer=setTimeout(showIdle,IDLE_MS);}
  function activity(e){
   if(overlay.classList.contains("active")){
+   if(e.type==="pointermove")return;
    if(e.cancelable)e.preventDefault();
    e.stopPropagation();if(e.stopImmediatePropagation)e.stopImmediatePropagation();
    hideIdle();return;
