@@ -340,3 +340,19 @@ def test_partial_return_refunds_and_prevents_over_return(tmp_path):
     }, headers={"X-CSRF-Token": csrf})
     assert excessive.status_code == 409
     assert client.get("/api/products").get_json()["products"][0]["quantity"] == 2
+
+
+def test_local_app_shell_and_ten_minute_brand_display():
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (root / "static" / "app.js").read_text(encoding="utf-8")
+    css = (root / "static" / "app.css").read_text(encoding="utf-8")
+    assert 'src="/static/app.js"' in html
+    assert 'href="/static/app.css"' in html
+    assert 'src="/static/jsbarcode.min.js"' in html
+    assert "https://" not in html and "http://" not in html
+    assert 'id="idleDisplay"' in html
+    assert "Developed by" in html and "Drake" in html
+    assert "10*60*1000" in js
+    assert "initIdleDisplay();" in js
+    assert ".idle-display.active" in css

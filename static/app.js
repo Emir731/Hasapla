@@ -89,4 +89,23 @@ function renderCart(){var root=$("#cartContent");if(!root)return;root.innerHTML=
 function updateCartSummary(){var total=cart.reduce(function(s,i){return s+(i.weight_grams?i.line_total_cents:i.quantity*i.unit_price_cents)},0),count=cart.reduce(function(s,i){return s+(i.weight_grams?1:i.quantity)},0);if($("#cartCount"))$("#cartCount").textContent=count;if($("#cartTotal"))$("#cartTotal").textContent=money(total);if($("#cashChange"))$("#cashChange").textContent=money(Math.max(0,Math.round((Number($("#cashReceived")?$("#cashReceived").value:0)||0)*100)-total))}
 async function checkout(method){if(!cart.length)return toast("Basket is empty.",true);var total=cart.reduce(function(s,i){return s+(i.weight_grams?i.line_total_cents:i.quantity*i.unit_price_cents)},0),cash=Math.round((Number($("#cashReceived").value)||0)*100);if(method==="cash"&&cash<total)return toast("Cash received is less than the total.",true);if(!confirm("Complete sale for "+money(total)+"?"))return;try{var r=await api("/api/sales",{method:"POST",body:JSON.stringify({items:cart.map(function(i){return i.label_code?{label_code:i.label_code}:{product_id:i.product_id,quantity:i.quantity}}),payment_method:method,amount_tendered_cents:cash})});cart=[];renderCart();showDialog('<div class="receipt"><h3>HASAPLA</h3><p style="text-align:center;font-size:11px">SALES RECEIPT</p><div class="receipt-row"><span>Receipt</span><span>'+esc(r.receipt_no)+'</span></div><div class="receipt-row"><span>Date</span><span>'+new Date(r.created_at).toLocaleString()+'</span></div>'+r.items.map(function(i){return '<div class="receipt-row"><span>'+esc(i.name)+(i.weight_grams?' · '+(i.weight_grams/1000).toFixed(3)+' kg':' × '+i.quantity)+'</span><span>'+money(i.total_cents)+'</span></div>'}).join("")+'<div class="receipt-row receipt-total"><span>TOTAL</span><span>'+money(r.total_cents)+'</span></div><div class="receipt-row"><span>Payment</span><span>'+method.toUpperCase()+'</span></div><div class="receipt-row"><span>Cash received</span><span>'+money(r.amount_tendered_cents)+'</span></div><div class="receipt-row"><span>Change</span><span>'+money(r.change_cents)+'</span></div></div><div class="dialog-actions"><button class="button button-secondary" onclick="window.print()">Print</button><button class="button" onclick="closeDialog();$(\'#scanCode\').focus()">New sale</button></div>');await loadProducts()}catch(e){toast(e.message,true)}}
 async function cameraScan(){if(!("BarcodeDetector"in window)||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return toast("Camera scan unavailable. Use a USB scanner or type the code.",true);try{var stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}}),v=$("#cameraVideo");v.srcObject=stream;v.classList.remove("hidden");var detector=new BarcodeDetector({formats:["ean_13","ean_8","upc_a","upc_e","code_128","qr_code"]});async function loop(){if(v.classList.contains("hidden")){stream.getTracks().forEach(function(t){t.stop()});return}try{var codes=await detector.detect(v);if(codes.length){stream.getTracks().forEach(function(t){t.stop()});v.classList.add("hidden");$("#scanCode").value=codes[0].rawValue;scanCode();return}}catch(e){}requestAnimationFrame(loop)}requestAnimationFrame(loop)}catch(e){toast("Camera permission denied or camera unavailable.",true)}}
+function initIdleDisplay(){
+ var overlay=$("#idleDisplay"),timer=null,IDLE_MS=10*60*1000;
+ if(!overlay)return;
+ function showIdle(){overlay.classList.add("active");overlay.setAttribute("aria-hidden","false");}
+ function hideIdle(){overlay.classList.remove("active");overlay.setAttribute("aria-hidden","true");resetTimer();}
+ function resetTimer(){if(timer)clearTimeout(timer);if(!overlay.classList.contains("active"))timer=setTimeout(showIdle,IDLE_MS);}
+ function activity(e){
+  if(overlay.classList.contains("active")){
+   if(e.cancelable)e.preventDefault();
+   e.stopPropagation();if(e.stopImmediatePropagation)e.stopImmediatePropagation();
+   hideIdle();return;
+  }
+  resetTimer();
+ }
+ ["pointerdown","pointermove","keydown","touchstart","wheel","click","input","change"].forEach(function(type){document.addEventListener(type,activity,true);});
+ document.addEventListener("visibilitychange",function(){if(!document.hidden)resetTimer();});
+ resetTimer();
+}
+initIdleDisplay();
 start();

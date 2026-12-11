@@ -85,3 +85,20 @@ The current build records cash/card payment type but does not connect to a bank 
 - The customer receipt is formatted for compact thermal printing.
 - Admin can record partial returns from sales history. Each sale line is limited to the remaining unreturned quantity; weighed packages are returned as a complete label item. Returned goods are added back to inventory only when the admin explicitly checks the restock option. Select the installed 58 mm or 80 mm printer profile in the browser print dialog and test alignment first.
 - Fiscal certification, tax authority integration, payment terminal integration and cash drawer control are not included or certified; confirm local requirements before commercial use.
+
+
+## Offline operation and kiosk display
+
+Hasapla's application runtime uses the local Flask server, SQLite database, local CSS/JavaScript and bundled barcode library. Checkout does not need internet after Python and required packages have been installed.
+
+To prepare a Windows PC for an offline first installation:
+
+1. Install Python 3.11 or newer on the target PC while installation media or internet is available.
+2. On that same Windows PC and Python version, run `prepare_offline_packages.bat` while connected to the internet. It downloads required Python wheels into `wheelhouse`.
+3. Copy the complete Hasapla folder, including `wheelhouse`, to the market PC if prepared elsewhere.
+4. Disconnect internet and run `start_hasapla.bat`. It installs only from `wheelhouse` when creating the environment and launches Microsoft Edge in full-screen kiosk mode.
+5. Keep the market PC plugged in. Configure Windows power settings so the display and PC do not sleep; the Hasapla idle screen is an in-app display, not a Windows power-management replacement.
+
+The in-app idle display appears after 10 minutes without pointer, keyboard, touch, scroll, click, input or change activity. The first interaction wakes it without activating the control underneath. It shows the Hasapla logo/name and “Developed by Drake” at lower-right.
+
+To prepare offline Python packages, run `prepare_offline_packages.bat` on a Windows PC with Python 3.11+ and internet access. Keep the resulting `wheelhouse` folder with the application. Python itself is not embedded and must be installed before disconnecting from the internet.
