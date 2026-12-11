@@ -121,6 +121,26 @@ CREATE TABLE IF NOT EXISTS weighed_labels (
  sale_id INTEGER REFERENCES sales(id)
 );
 CREATE INDEX IF NOT EXISTS idx_weighed_labels_code ON weighed_labels(label_code);
+CREATE TABLE IF NOT EXISTS sale_returns (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ return_no TEXT NOT NULL UNIQUE,
+ sale_id INTEGER NOT NULL REFERENCES sales(id),
+ refund_cents INTEGER NOT NULL,
+ payment_method TEXT NOT NULL CHECK(payment_method IN ('cash','card')),
+ reason TEXT NOT NULL DEFAULT '',
+ restocked INTEGER NOT NULL DEFAULT 0,
+ actor TEXT NOT NULL,
+ created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sale_return_items (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ return_id INTEGER NOT NULL REFERENCES sale_returns(id),
+ sale_item_id INTEGER NOT NULL REFERENCES sale_items(id),
+ quantity INTEGER NOT NULL CHECK(quantity > 0),
+ refund_cents INTEGER NOT NULL,
+ weight_grams INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_returns_sale ON sale_returns(sale_id);
 CREATE TABLE IF NOT EXISTS stock_movements (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  product_id INTEGER REFERENCES products(id),
@@ -645,11 +665,58 @@ def sales_history():
 @require_roles("admin")
 def sale_detail(sale_id):
     with connect() as con:
-        sale = con.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
-        if not sale:
-            return jsonify(error="Sale not found."), 404
-        items = con.execute("SELECT * FROM sale_items WHERE sale_id=?", (sale_id,)).fetchall()
-        return jsonify(sale=dict(sale), items=[dict(i) for i in items])
+        sale=con.execute("SELECT * FROM sales WHERE id=?",(sale_id,)).fetchone()
+        if not sale: return jsonify(error="Sale not found."),404
+        items=con.execute("""SELECT si.*,
+            COALESCE((SELECT SUM(ri.quantity) FROM sale_return_items ri WHERE ri.sale_item_id=si.id),0) returned_quantity
+            FROM sale_items si WHERE si.sale_id=?""",(sale_id,)).fetchall()
+        return jsonify(sale=dict(sale),items=[dict(i) for i in items])
+
+@app.post("/api/sales/<int:sale_id>/returns")
+@require_roles("admin")
+def create_sale_return(sale_id):
+    if not require_desktop_admin(): return jsonify(error="Returns can only be processed from Admin on the market PC."),403
+    data=request.get_json(silent=True) or {}; items=data.get("items")
+    reason=str(data.get("reason","Customer return")).strip()[:250]; restock=bool(data.get("restock",False))
+    if not isinstance(items,list) or not items or len(items)>100: return jsonify(error="Select at least one item to return."),400
+    with db_lock,connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        sale=con.execute("SELECT * FROM sales WHERE id=?",(sale_id,)).fetchone()
+        if not sale: return jsonify(error="Sale not found."),404
+        prepared=[]; refund=0; seen=set()
+        for entry in items:
+            try: item_id=int(entry["sale_item_id"]); qty=int(entry["quantity"])
+            except (KeyError,TypeError,ValueError): return jsonify(error="Invalid return item."),400
+            if qty<1 or item_id in seen: return jsonify(error="Return quantities must be positive and listed once."),400
+            seen.add(item_id)
+            sold=con.execute("SELECT * FROM sale_items WHERE id=? AND sale_id=?",(item_id,sale_id)).fetchone()
+            if not sold: return jsonify(error="A selected item does not belong to this sale."),409
+            returned=con.execute("SELECT COALESCE(SUM(quantity),0) q FROM sale_return_items WHERE sale_item_id=?",(item_id,)).fetchone()["q"]
+            if returned+qty>sold["quantity"]: return jsonify(error=f"Only {sold['quantity']-returned} more units can be returned for {sold['product_name']}."),409
+            if sold["weight_grams"]:
+                if qty!=1 or returned: return jsonify(error="A weighed package can only be returned as one complete label item."),409
+                weight=sold["weight_grams"]; amount=sold["line_total_cents"]
+            else: weight=0; amount=sold["unit_price_cents"]*qty
+            refund+=amount; prepared.append((sold,qty,weight,amount))
+        if refund<=0: return jsonify(error="Refund amount must be positive."),400
+        return_no="R"+datetime.now().strftime("%Y%m%d%H%M%S")+secrets.token_hex(2).upper()
+        cur=con.execute("""INSERT INTO sale_returns(return_no,sale_id,refund_cents,payment_method,reason,restocked,actor,created_at)
+            VALUES(?,?,?,?,?,?,?,?)""",(return_no,sale_id,refund,sale["payment_method"],reason,int(restock),actor_name(),now()))
+        rid=cur.lastrowid
+        for sold,qty,weight,amount in prepared:
+            con.execute("INSERT INTO sale_return_items(return_id,sale_item_id,quantity,refund_cents,weight_grams) VALUES(?,?,?,?,?)",
+                (rid,sold["id"],qty,amount,weight))
+            if restock:
+                restored=weight or qty
+                con.execute("INSERT INTO stock_batches(product_id,quantity,expiry_date,created_at) VALUES(?,?,NULL,?)",
+                    (sold["product_id"],restored,now()))
+                con.execute("""INSERT INTO stock_movements(product_id,product_name,code,quantity_change,reason,expiry_date,actor,created_at)
+                    VALUES(?,?,?,?,?,?,?,?)""",(sold["product_id"],sold["product_name"],sold["code"],restored,
+                    "Customer return "+return_no,None,actor_name(),now()))
+        audit(con,actor_name(),"sale_returned",{"return_no":return_no,"sale_id":sale_id,"refund_cents":refund,"restocked":restock,"reason":reason})
+    return jsonify(return_no=return_no,sale_id=sale_id,refund_cents=refund,
+        payment_method=sale["payment_method"],restocked=restock,created_at=now()),201
+
 
 @app.post("/api/admin/manual-sales")
 @require_roles("admin")

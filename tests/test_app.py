@@ -315,3 +315,28 @@ def test_weighed_sale_cannot_oversell_with_two_labels(tmp_path):
     assert response.status_code == 409
     assert client.get("/api/sales").status_code == 403
     assert client.get("/api/products").get_json()["products"][0]["quantity"] == 1.0
+
+
+def test_partial_return_refunds_and_prevents_over_return(tmp_path):
+    client = fresh_client(tmp_path)
+    csrf = setup_admin(client)
+    product = add_product(client, csrf, "RETURN-001", quantity=5).get_json()["product"]
+    sale = client.post("/api/sales", json={
+        "items": [{"product_id": product["id"], "quantity": 3}],
+        "payment_method": "cash", "amount_tendered_cents": 1000
+    }, headers={"X-CSRF-Token": csrf})
+    assert sale.status_code == 201
+    sale_id = client.get("/api/sales").get_json()["sales"][0]["id"]
+    detail = client.get(f"/api/sales/{sale_id}").get_json()
+    item_id = detail["items"][0]["id"]
+    returned = client.post(f"/api/sales/{sale_id}/returns", json={
+        "items": [{"sale_item_id": item_id, "quantity": 1}],
+        "reason": "Customer return", "restock": False
+    }, headers={"X-CSRF-Token": csrf})
+    assert returned.status_code == 201
+    assert returned.get_json()["refund_cents"] == 250
+    excessive = client.post(f"/api/sales/{sale_id}/returns", json={
+        "items": [{"sale_item_id": item_id, "quantity": 3}], "restock": True
+    }, headers={"X-CSRF-Token": csrf})
+    assert excessive.status_code == 409
+    assert client.get("/api/products").get_json()["products"][0]["quantity"] == 2
